@@ -21,6 +21,11 @@ import {
 // request is reported to the user as declined.
 const MODEL = 'claude-haiku-5-5'
 
+// How much Claude thinks before answering (thinking is billed like output).
+// These jobs follow detailed prompts, so little thinking is needed: "low" is
+// cheaper and faster than Haiku 5.5's default of "medium".
+const EFFORT = 'low'
+
 // The workspace ID from Vercel, without stray spaces or quotes.
 function workspaceId(): string | undefined {
   const value = process.env.ANTHROPIC_WORKSPACE_ID?.trim().replace(/^["']+|["']+$/g, '').trim()
@@ -332,7 +337,7 @@ export async function POST(request: Request): Promise<Response> {
         max_tokens: spec.maxTokens,
         system: prompt.system,
         messages: [{ role: 'user', content: prompt.user(input) }],
-        output_config: { format: { type: 'json_schema', schema: spec.schema } },
+        output_config: { effort: EFFORT, format: { type: 'json_schema', schema: spec.schema } },
       })
       .finalMessage()
 

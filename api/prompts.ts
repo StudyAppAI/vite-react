@@ -96,7 +96,7 @@ Make one row for every topic covered in the material. Each row has:
 - courseContent: one paragraph saying what the course material says about this topic. Keep its specific facts, definitions, formulas, numbers, wording and examples. Do not add anything that is not in the material.
 - explanation: a new, clear explanation of the topic written for a person learning it for the first time, 1 to 3 paragraphs depending on how much the topic needs. Explain it directly and concretely, using the material's own examples. Separate paragraphs with a blank line.
 
-Leave out anything that is not study content: page headers and footers, repeated slide titles, logos, dates, grading, office hours and other course logistics.
+Leave out anything that is not study content: page headers and footers, repeated slide titles, logos, dates, grading, office hours and other course logistics. Something like a school name, a course code or a slide header is not a topic. Lecture content is: a fact being stated, a definition, a rule, a worked example, or a study being quoted.
 Do not split one idea into many tiny topics, and do not merge different ideas into one topic.
 
 Some topics may already be in the table; they are listed before the files. If the new files add to one of them, return that topic with exactly the same name, with courseContent and explanation rewritten to include both what was there and what the new files add. Return only new topics and topics you changed.`,
