@@ -62,3 +62,6 @@ revoke all on function public.spend_credits (uuid, numeric) from public, anon, a
 revoke all on function public.add_credits (uuid, numeric) from public, anon, authenticated;
 grant execute on function public.spend_credits (uuid, numeric) to service_role;
 grant execute on function public.add_credits (uuid, numeric) to service_role;
+
+-- Make the new tables available to the app straight away.
+notify pgrst, 'reload schema';
