@@ -139,7 +139,17 @@ export interface TopicLesson {
   createdAt: number
 }
 
-export const db = new Dexie('StudyAppDB') as Dexie & {
+// What a content item is, from its file name and type.
+export function kindOf(name: string, mimeType: string): ContentKind {
+  const lower = name.toLowerCase()
+  if (mimeType === 'application/pdf' || lower.endsWith('.pdf')) return 'pdf'
+  if (lower.endsWith('.pptx')) return 'pptx'
+  if (lower.endsWith('.docx')) return 'docx'
+  if (lower.endsWith('.txt') || lower.endsWith('.md') || mimeType.startsWith('text/')) return 'text'
+  return 'other'
+}
+
+type StudyDB = Dexie & {
   classes: EntityTable<StudyClass, 'id'>
   folders: EntityTable<Folder, 'id'>
   files: EntityTable<StoredFile, 'id'>
@@ -151,141 +161,166 @@ export const db = new Dexie('StudyAppDB') as Dexie & {
   studySets: EntityTable<StudySet, 'id'>
 }
 
-// Version 1 was the first release: classes, numbered weeks, and empty
-// lessons/flashcards tables.
-db.version(1).stores({
-  classes: '++id, name, createdAt',
-  weeks: '++id, classId, [classId+number]',
-  lessons: '++id, weekId, createdAt',
-  flashcards: '++id, lessonId, createdAt',
-})
+// Opens one study database on this device, with every version step.
+function openStudyDb(name: string): StudyDB {
+  const db = new Dexie(name) as StudyDB
 
-// Version 2: weeks become folders (Week or Topic). Each folder has one deck
-// (its flashcards) and one lesson (unique folderId).
-db.version(2)
-  .stores({
+  // Version 1 was the first release: classes, numbered weeks, and empty
+  // lessons/flashcards tables.
+  db.version(1).stores({
     classes: '++id, name, createdAt',
-    weeks: null,
-    folders: '++id, classId, [classId+order]',
-    files: '++id, classId, folderId',
-    flashcards: '++id, classId, folderId',
-    reviewResults: '++id, flashcardId, answeredAt',
-    lessons: '++id, classId, &folderId',
-  })
-  .upgrade(async (tx) => {
-    const weeks = await tx.table('weeks').toArray()
-    await tx.table('folders').bulkAdd(
-      weeks.map((w) => ({
-        classId: w.classId,
-        type: 'week',
-        name: `Week ${w.number}`,
-        order: w.number,
-        createdAt: w.createdAt,
-      })),
-    )
-    // Version 1 never had a way to create lessons or flashcards.
-    await tx.table('lessons').clear()
-    await tx.table('flashcards').clear()
+    weeks: '++id, classId, [classId+number]',
+    lessons: '++id, weekId, createdAt',
+    flashcards: '++id, lessonId, createdAt',
   })
 
-// Version 3: the flashcards, answers and lessons saved so far were all made
-// by stand-in sample data, not by the user, so they are removed.
-db.version(3)
-  .stores({})
-  .upgrade(async (tx) => {
-    await tx.table('flashcards').clear()
-    await tx.table('reviewResults').clear()
-    await tx.table('lessons').clear()
-  })
+  // Version 2: weeks become folders (Week or Topic). Each folder has one deck
+  // (its flashcards) and one lesson (unique folderId).
+  db.version(2)
+    .stores({
+      classes: '++id, name, createdAt',
+      weeks: null,
+      folders: '++id, classId, [classId+order]',
+      files: '++id, classId, folderId',
+      flashcards: '++id, classId, folderId',
+      reviewResults: '++id, flashcardId, answeredAt',
+      lessons: '++id, classId, &folderId',
+    })
+    .upgrade(async (tx) => {
+      const weeks = await tx.table('weeks').toArray()
+      await tx.table('folders').bulkAdd(
+        weeks.map((w) => ({
+          classId: w.classId,
+          type: 'week',
+          name: `Week ${w.number}`,
+          order: w.number,
+          createdAt: w.createdAt,
+        })),
+      )
+      // Version 1 never had a way to create lessons or flashcards.
+      await tx.table('lessons').clear()
+      await tx.table('flashcards').clear()
+    })
 
-// Version 4: content items get a kind, an extraction error and a part count.
-export function kindOf(name: string, mimeType: string): ContentKind {
-  const lower = name.toLowerCase()
-  if (mimeType === 'application/pdf' || lower.endsWith('.pdf')) return 'pdf'
-  if (lower.endsWith('.pptx')) return 'pptx'
-  if (lower.endsWith('.docx')) return 'docx'
-  if (lower.endsWith('.txt') || lower.endsWith('.md') || mimeType.startsWith('text/')) return 'text'
-  return 'other'
+  // Version 3: the flashcards, answers and lessons saved so far were all made
+  // by stand-in sample data, not by the user, so they are removed.
+  db.version(3)
+    .stores({})
+    .upgrade(async (tx) => {
+      await tx.table('flashcards').clear()
+      await tx.table('reviewResults').clear()
+      await tx.table('lessons').clear()
+    })
+
+  // Version 4: content items get a kind (see kindOf), an extraction error and a part count.
+
+  db.version(4)
+    .stores({})
+    .upgrade(async (tx) => {
+      await tx
+        .table('files')
+        .toCollection()
+        .modify((f) => {
+          f.kind = kindOf(f.name, f.mimeType)
+          f.extractionError = null
+          f.partCount = null
+        })
+    })
+
+  // Version 5: classes get an order and a label; label table (and a mind map
+  // table, removed again in version 6).
+  db.version(5)
+    .stores({
+      labels: '++id, order',
+      mindMapNodes: '++id, kind, folderId, parentId',
+    })
+    .upgrade(async (tx) => {
+      const classes = await tx.table('classes').toArray()
+      classes.sort((a, b) => a.createdAt - b.createdAt)
+      for (const [i, c] of classes.entries()) {
+        await tx.table('classes').update(c.id, { order: i + 1, labelId: null })
+      }
+    })
+
+  // Version 6: the mind map was removed, along with its saved circles.
+  db.version(6).stores({ mindMapNodes: null })
+
+  // Version 7: labels become sections, every class belongs to a section
+  // (unlabelled classes go into a section called "No label"), and flashcard
+  // sets are added.
+  db.version(7)
+    .stores({
+      labels: null,
+      sections: '++id, order',
+      studySets: '++id, order',
+    })
+    .upgrade(async (tx) => {
+      const labels = await tx.table('labels').toArray()
+      for (const l of labels) {
+        await tx.table('sections').add({ id: l.id, name: l.name, order: l.order, createdAt: l.createdAt })
+      }
+      const known = new Set(labels.map((l) => l.id))
+      const classes = await tx.table('classes').toArray()
+      let noLabelId: number | null = null
+      for (const c of classes) {
+        let sectionId = known.has(c.labelId) ? c.labelId : null
+        if (sectionId === null) {
+          if (noLabelId === null) {
+            const last = Math.max(0, ...labels.map((l) => l.order))
+            noLabelId = (await tx.table('sections').add({ name: 'No label', order: last + 1, createdAt: Date.now() })) as number
+          }
+          sectionId = noLabelId
+        }
+        await tx.table('classes').update(c.id, { sectionId, labelId: undefined })
+      }
+    })
+
+  // Version 8: topic tables, multiple-choice flashcards linked to topics, and
+  // one visual lesson per topic. The old front/back flashcards and the old
+  // folder lessons can't be shown in the new format, so they are removed.
+  db.version(8)
+    .stores({
+      lessons: null,
+      flashcards: '++id, classId, folderId, topicId',
+      topics: '++id, classId, folderId',
+      topicLessons: '++id, classId, folderId, &topicId',
+    })
+    .upgrade(async (tx) => {
+      await tx.table('flashcards').clear()
+      await tx.table('reviewResults').clear()
+      await tx.table('files').toCollection().modify((f) => {
+        f.inTopicTable = false
+      })
+    })
+
+  return db
 }
 
-db.version(4)
-  .stores({})
-  .upgrade(async (tx) => {
-    await tx
-      .table('files')
-      .toCollection()
-      .modify((f) => {
-        f.kind = kindOf(f.name, f.mimeType)
-        f.extractionError = null
-        f.partCount = null
-      })
-  })
+// The database the app reads and writes. Each account gets its own; see
+// openDatabaseFor(). Before anyone signs in, it is the original database.
+export let db: StudyDB = openStudyDb('StudyAppDB')
 
-// Version 5: classes get an order and a label; label table (and a mind map
-// table, removed again in version 6).
-db.version(5)
-  .stores({
-    labels: '++id, order',
-    mindMapNodes: '++id, kind, folderId, parentId',
-  })
-  .upgrade(async (tx) => {
-    const classes = await tx.table('classes').toArray()
-    classes.sort((a, b) => a.createdAt - b.createdAt)
-    for (const [i, c] of classes.entries()) {
-      await tx.table('classes').update(c.id, { order: i + 1, labelId: null })
+// The first account that signs in on this device keeps the original
+// database (and whatever was already in it). Every other account gets a
+// database of its own, so accounts never see each other's data.
+const FIRST_ACCOUNT_KEY = 'studyapp.firstAccount'
+
+export function openDatabaseFor(userId: string): void {
+  let first: string | null = null
+  try {
+    first = localStorage.getItem(FIRST_ACCOUNT_KEY)
+    if (!first) {
+      localStorage.setItem(FIRST_ACCOUNT_KEY, userId)
+      first = userId
     }
-  })
-
-// Version 6: the mind map was removed, along with its saved circles.
-db.version(6).stores({ mindMapNodes: null })
-
-// Version 7: labels become sections, every class belongs to a section
-// (unlabelled classes go into a section called "No label"), and flashcard
-// sets are added.
-db.version(7)
-  .stores({
-    labels: null,
-    sections: '++id, order',
-    studySets: '++id, order',
-  })
-  .upgrade(async (tx) => {
-    const labels = await tx.table('labels').toArray()
-    for (const l of labels) {
-      await tx.table('sections').add({ id: l.id, name: l.name, order: l.order, createdAt: l.createdAt })
-    }
-    const known = new Set(labels.map((l) => l.id))
-    const classes = await tx.table('classes').toArray()
-    let noLabelId: number | null = null
-    for (const c of classes) {
-      let sectionId = known.has(c.labelId) ? c.labelId : null
-      if (sectionId === null) {
-        if (noLabelId === null) {
-          const last = Math.max(0, ...labels.map((l) => l.order))
-          noLabelId = (await tx.table('sections').add({ name: 'No label', order: last + 1, createdAt: Date.now() })) as number
-        }
-        sectionId = noLabelId
-      }
-      await tx.table('classes').update(c.id, { sectionId, labelId: undefined })
-    }
-  })
-
-// Version 8: topic tables, multiple-choice flashcards linked to topics, and
-// one visual lesson per topic. The old front/back flashcards and the old
-// folder lessons can't be shown in the new format, so they are removed.
-db.version(8)
-  .stores({
-    lessons: null,
-    flashcards: '++id, classId, folderId, topicId',
-    topics: '++id, classId, folderId',
-    topicLessons: '++id, classId, folderId, &topicId',
-  })
-  .upgrade(async (tx) => {
-    await tx.table('flashcards').clear()
-    await tx.table('reviewResults').clear()
-    await tx.table('files').toCollection().modify((f) => {
-      f.inTopicTable = false
-    })
-  })
+  } catch {
+    first = userId
+  }
+  const name = first === userId ? 'StudyAppDB' : `StudyAppDB-${userId}`
+  if (db.name === name) return
+  db.close()
+  db = openStudyDb(name)
+}
 
 // ---------- Ordering ----------
 

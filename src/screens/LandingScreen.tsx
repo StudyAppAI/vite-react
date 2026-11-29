@@ -158,7 +158,12 @@ function ExampleFlashcard() {
 
 // ---------- The page ----------
 
-export default function LandingScreen({ onCreateAccount }: { onCreateAccount: () => void }) {
+interface Props {
+  onCreateAccount: () => void
+  onSignIn: () => void
+}
+
+export default function LandingScreen({ onCreateAccount, onSignIn }: Props) {
   const scrollToHow = () => document.getElementById('how')?.scrollIntoView({ behavior: 'smooth' })
 
   return (
@@ -166,9 +171,14 @@ export default function LandingScreen({ onCreateAccount }: { onCreateAccount: ()
       {/* ---- Intro ---- */}
       <header className="lp-hero">
         <div className="lp-hero-inner">
-          <div className="lp-brand">
-            <img src="/icon.svg" alt="" width={36} height={36} />
-            <span>Study App</span>
+          <div className="lp-top">
+            <div className="lp-brand">
+              <img src="/icon.svg" alt="" width={36} height={36} />
+              <span>Study App</span>
+            </div>
+            <button className="lp-signin-link" onClick={onSignIn}>
+              Sign in
+            </button>
           </div>
           <h1>
             Your course content, turned into <em>flashcards</em> and <em>visual lessons</em>.
@@ -181,11 +191,16 @@ export default function LandingScreen({ onCreateAccount }: { onCreateAccount: ()
             <button className="lp-button primary-light" onClick={onCreateAccount}>
               Create account
             </button>
-            <button className="lp-button ghost" onClick={scrollToHow}>
-              Learn how it works
+            <button className="lp-button ghost" onClick={onSignIn}>
+              Sign in
             </button>
           </div>
-          <p className="lp-small">An access code is needed to create an account.</p>
+          <p className="lp-small">
+            An access code is needed to create an account.{' '}
+            <button className="lp-inline-link" onClick={scrollToHow}>
+              See how it works ↓
+            </button>
+          </p>
         </div>
       </header>
 
@@ -307,9 +322,14 @@ export default function LandingScreen({ onCreateAccount }: { onCreateAccount: ()
       <section className="lp-final">
         <h2>Ready to study smarter?</h2>
         <p>Have an access code? Create your account and upload your first course.</p>
-        <button className="lp-button primary-light" onClick={onCreateAccount}>
-          Create account
-        </button>
+        <div className="lp-cta center">
+          <button className="lp-button primary-light" onClick={onCreateAccount}>
+            Create account
+          </button>
+          <button className="lp-button ghost" onClick={onSignIn}>
+            Sign in
+          </button>
+        </div>
       </section>
     </div>
   )

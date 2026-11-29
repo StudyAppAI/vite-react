@@ -21,7 +21,7 @@ import {
   type Topic,
   type TopicLesson,
 } from '../db.ts'
-import { getToken } from '../auth.ts'
+import { getAccessToken, setCredits } from '../auth.ts'
 
 export class GenerateError extends Error {}
 
@@ -106,11 +106,14 @@ async function callGenerate(payload: Record<string, unknown>): Promise<Record<st
     throw new GenerateError('This is too much text to send at once. Split the folder’s content into smaller folders.')
   }
 
+  const token = await getAccessToken()
+  if (!token) throw new GenerateError('Sign in to generate content.')
+
   let response: Response
   try {
     response = await fetch('/api/generate', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${getToken() ?? ''}` },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body,
     })
   } catch {
@@ -118,6 +121,8 @@ async function callGenerate(payload: Record<string, unknown>): Promise<Record<st
   }
 
   const data = await response.json().catch(() => null)
+  // The server reports the account's credit balance after each request.
+  if (typeof data?.credits === 'number') setCredits(data.credits)
   if (response.ok && data) return data
   if (typeof data?.error === 'string') throw new GenerateError(data.error)
   if (response.status === 504) {
@@ -451,7 +456,7 @@ export async function generateForFolder(folderId: number): Promise<string> {
         try {
           await generateTopicLesson(t.id)
         } catch (e) {
-          if (e instanceof GenerateError && /internet|access code|reach the server|setup problem/i.test(e.message)) throw e
+          if (e instanceof GenerateError && /internet|access code|reach the server|setup problem|credits|sign in|sign-in/i.test(e.message)) throw e
           failed.push(t.name)
         }
       }
@@ -491,7 +496,7 @@ export async function generateForFolders(
         message: e instanceof Error ? e.message : 'Something went wrong.',
       })
       // Without internet or a valid code, the rest would fail the same way.
-      if (e instanceof GenerateError && /internet|access code|reach the server|setup problem/i.test(e.message)) break
+      if (e instanceof GenerateError && /internet|access code|reach the server|setup problem|credits|sign in|sign-in/i.test(e.message)) break
     }
     onProgress(i + 1)
   }

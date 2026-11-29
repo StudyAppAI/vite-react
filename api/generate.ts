@@ -1,12 +1,13 @@
 // POST /api/generate
-// Headers: Authorization: Bearer <token from /api/login>
+// Headers: Authorization: Bearer <Supabase access token>
 // Body:    { action, ...content for that action }
 //
-// Checks the token, picks the prompt for the action from prompts.ts, asks
-// Claude for JSON in a fixed shape, checks that JSON, and returns it.
+// Checks the account and its credits, picks the prompt for the action from
+// prompts.ts, asks Claude for JSON in a fixed shape, deducts the exact cost
+// in credits, checks that JSON, and returns it with the new balance.
 
 import Anthropic from '@anthropic-ai/sdk'
-import { ConfigError, json, verifyToken } from './_lib/auth.js'
+import { ConfigError, authenticate, creditsFor, json, spendCredits } from './_lib/auth.js'
 import {
   prompts,
   type ActionName,
@@ -303,13 +304,8 @@ const actions: { [A in ActionName]: ActionSpec<Parameters<(typeof prompts)[A]['u
 
 export async function POST(request: Request): Promise<Response> {
   try {
-    const token = (request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '')
-    if (!token || !verifyToken(token)) {
-      return json(
-        { error: 'Your access code isn’t active. Sign out and create your account again with a valid code.' },
-        401,
-      )
-    }
+    const profile = await authenticate(request)
+    if (profile instanceof Response) return profile
     if (!process.env.ANTHROPIC_API_KEY) {
       throw new ConfigError('ANTHROPIC_API_KEY is not set on the server.')
     }
@@ -326,6 +322,20 @@ export async function POST(request: Request): Promise<Response> {
     const spec = actions[action] as unknown as ActionSpec<unknown>
     const prompt = prompts[action] as unknown as { system: string; user: (input: unknown) => string }
     const input = spec.read(body)
+    const userMessage = prompt.user(input)
+
+    // Refuse if the balance can't cover the most this request could cost
+    // (about 3 characters per token in, the full output allowance out).
+    const worstCase = creditsFor(Math.ceil((prompt.system.length + userMessage.length) / 3), spec.maxTokens)
+    if (profile.credits < worstCase) {
+      return json(
+        {
+          error: `Not enough credits. This can use up to ${worstCase.toFixed(1)} credits and you have ${Math.max(0, profile.credits).toFixed(1)}.`,
+          credits: profile.credits,
+        },
+        402,
+      )
+    }
 
     // Reads ANTHROPIC_API_KEY. An API key that isn't tied to one workspace
     // must say which workspace to use: set ANTHROPIC_WORKSPACE_ID in Vercel.
@@ -336,16 +346,19 @@ export async function POST(request: Request): Promise<Response> {
         model: MODEL,
         max_tokens: spec.maxTokens,
         system: prompt.system,
-        messages: [{ role: 'user', content: prompt.user(input) }],
+        messages: [{ role: 'user', content: userMessage }],
         output_config: { effort: EFFORT, format: { type: 'json_schema', schema: spec.schema } },
       })
       .finalMessage()
 
+    // Claude has done the work, so it is paid for whatever happens next.
+    const credits = await spendCredits(profile, action, message.usage.input_tokens, message.usage.output_tokens)
+
     if (message.stop_reason === 'refusal') {
-      return json({ error: 'Claude declined to work with this content.' }, 422)
+      return json({ error: 'Claude declined to work with this content.', credits }, 422)
     }
     if (message.stop_reason === 'max_tokens') {
-      return json({ error: 'The answer was too long to finish. Try a folder with less content.' }, 502)
+      return json({ error: 'The answer was too long to finish. Try a folder with less content.', credits }, 502)
     }
 
     const output = message.content
@@ -359,7 +372,7 @@ export async function POST(request: Request): Promise<Response> {
     } catch {
       throw new BadOutput('response was not JSON')
     }
-    return json(spec.check(data, input))
+    return json({ ...(spec.check(data, input) as object), credits })
   } catch (e) {
     if (e instanceof BadInput) return json({ error: e.message }, 400)
     if (e instanceof ConfigError) return json({ error: `Server setup problem: ${e.message}` }, 500)

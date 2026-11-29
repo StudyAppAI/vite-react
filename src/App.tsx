@@ -4,6 +4,8 @@ import { useAuth } from './auth.ts'
 import Layout from './components/Layout.tsx'
 import CreateAccountScreen from './screens/CreateAccountScreen.tsx'
 import LandingScreen from './screens/LandingScreen.tsx'
+import SignInScreen from './screens/SignInScreen.tsx'
+import SetPasswordScreen from './screens/SetPasswordScreen.tsx'
 import HomeScreen from './screens/HomeScreen.tsx'
 import ClassesScreen from './screens/ClassesScreen.tsx'
 import ClassLayout from './screens/ClassLayout.tsx'
@@ -18,27 +20,27 @@ import LearnClassScreen from './screens/LearnClassScreen.tsx'
 import LessonScreen from './screens/LessonScreen.tsx'
 import AccountScreen from './screens/AccountScreen.tsx'
 
-// What a visitor without an account sees: the home page, then the sign-up form.
+// What a visitor who isn't signed in sees: the home page, Create account
+// and Sign in.
 function Visitor() {
-  const [signingUp, setSigningUp] = useState(false)
-  if (signingUp) return <CreateAccountScreen onBack={() => setSigningUp(false)} />
-  return (
-    <LandingScreen
-      onCreateAccount={() => {
-        window.scrollTo(0, 0)
-        setSigningUp(true)
-      }}
-    />
-  )
+  const { message } = useAuth()
+  const [view, setView] = useState<'home' | 'signup' | 'signin'>(message ? 'signin' : 'home')
+  const go = (next: 'home' | 'signup' | 'signin') => {
+    window.scrollTo(0, 0)
+    setView(next)
+  }
+  if (view === 'signup') return <CreateAccountScreen onBack={() => go('home')} onSignIn={() => go('signin')} />
+  if (view === 'signin') return <SignInScreen onBack={() => go('home')} onCreateAccount={() => go('signup')} />
+  return <LandingScreen onCreateAccount={() => go('signup')} onSignIn={() => go('signin')} />
 }
 
 export default function App() {
-  const { token } = useAuth()
+  const { status } = useAuth()
 
-  // No saved token: ask for name and access code. With a token the app never
-  // checks the server on launch, so it opens offline.
-  // No saved token: the visitor home page, with Create account.
-  if (!token) return <Visitor />
+  // Signed-in sessions are saved on the device, so the app still opens offline.
+  if (status === 'loading') return null
+  if (status === 'settingPassword') return <SetPasswordScreen />
+  if (status !== 'signedIn') return <Visitor />
 
   return (
     <BrowserRouter>

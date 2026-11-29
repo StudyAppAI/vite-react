@@ -2310,3 +2310,82 @@ select.text-input {
   }
 
 }
+
+/* ---------- Accounts ---------- */
+
+.lp-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 28px;
+}
+
+.lp-top .lp-brand {
+  margin-bottom: 0;
+}
+
+.lp-signin-link {
+  color: #ffffff;
+  font-weight: 600;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.5);
+}
+
+.lp-inline-link {
+  color: #ffffff;
+  text-decoration: underline;
+  font-size: 13px;
+}
+
+.lp-cta.center {
+  justify-content: center;
+}
+
+.center-text {
+  align-self: center;
+}
+
+.profile-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.profile-text .row-detail {
+  overflow-wrap: anywhere;
+}
+
+.credit-balance {
+  font-size: 34px;
+  font-weight: 700;
+}
+
+.credit-balance span {
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.owner-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.owner-row {
+  display: flex;
+  gap: 8px;
+}
+
+.owner-row .text-input {
+  flex: 1;
+  background: var(--fill);
+}
+
+.owner-row .primary {
+  flex: none;
+}
