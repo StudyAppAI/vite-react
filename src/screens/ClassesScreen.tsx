@@ -251,7 +251,8 @@ export default function ClassesScreen() {
         <p className="empty">No classes yet. Tap “+ Add class” to add your first one.</p>
       ) : (
         <p className="hint-text tight spaced-text">
-          Tap a name to rename it. Press and hold a class or a section title to move it.
+          Tap a class to open it, and double-tap its name to rename it. Press and hold a class or a section
+          title to move it.
         </p>
       )}
 
@@ -324,6 +325,7 @@ export default function ClassesScreen() {
                       what="class"
                       className="class-name"
                       canEdit={notDragging}
+                      onOpen={() => open(c)}
                       onSave={(name) => renameClass(c.id, name)}
                     />
                     <button className="open-area" aria-label={`Open ${c.name}`} onClick={() => open(c)}>

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import NameSheet from '../components/NameSheet.tsx'
 import PasteTextSheet from '../components/PasteTextSheet.tsx'
@@ -46,6 +46,7 @@ export default function ContentTab() {
   const [syllabusSheet, setSyllabusSheet] = useState<'choose' | 'paste' | null>(null)
   const [adding, setAdding] = useState<{ weekSuggestion: string } | null>(null)
   const [reordering, setReordering] = useState(false)
+  const navigate = useNavigate()
 
   const uploadSyllabus = async (file: File) => {
     setSyllabusSheet(null)
@@ -95,6 +96,9 @@ export default function ContentTab() {
       {folders && folders.length === 0 && (
         <p className="hint-text">Add a folder for each week or topic of the class.</p>
       )}
+      {folders && folders.length > 0 && (
+        <p className="hint-text tight">Tap a folder to open it. Double-tap or press and hold its name to rename it.</p>
+      )}
       {folders && folders.length > 1 && (
         <div className="toolbar-row">
           <button className="text-action" onClick={() => setReordering(!reordering)}>
@@ -112,6 +116,8 @@ export default function ContentTab() {
                   value={f.name}
                   what="folder"
                   className="folder-name"
+                  onOpen={() => navigate(`/classes/${classId}/content/${f.id}`)}
+                  holdToEdit
                   onSave={(name) => renameFolder(f.id, name)}
                 />
                 <button

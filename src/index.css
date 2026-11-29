@@ -1828,3 +1828,20 @@ select.text-input {
     calc(env(safe-area-inset-left) + 16px);
   -webkit-overflow-scrolling: touch;
 }
+
+/* ---------- Names: tap to open, double-tap or hold to rename ---------- */
+
+/* No double-tap zoom on iPhone, so a double tap can rename. */
+.folder-name,
+.class-name {
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.folder-name.holding,
+.class-name.holding {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
