@@ -5,6 +5,7 @@ import { folderTypeLabel, plural, useFolders } from '../hooks.ts'
 import FolderBadge from './FolderBadge.tsx'
 import GenerateButton from './GenerateButton.tsx'
 import BulkGenerateButton from './BulkGenerateButton.tsx'
+import { getFolderState, needsContent } from '../ai/actions.ts'
 import LearnTopicButton from './LearnTopicButton.tsx'
 
 interface Props {
@@ -27,15 +28,16 @@ export default function FolderLessonList({ classId, lessonPath }: Props) {
       await db.files.where('classId').equals(classId).each((f) => {
         if (f.folderId !== null && f.extractedText) withText.add(f.folderId)
       })
-      return { topicCounts, lessonCounts, withText }
+      const needing = new Set<number>()
+      for (const id of withText) if (needsContent(await getFolderState(id))) needing.add(id)
+      return { topicCounts, lessonCounts, withText, needing }
     },
     [classId],
   )
 
   if (folders === undefined || info === undefined) return null
-  const { topicCounts, lessonCounts, withText } = info
+  const { topicCounts, lessonCounts, withText, needing } = info
   const lessonsIn = (id: number) => lessonCounts.get(id) ?? 0
-  const complete = (id: number) => (topicCounts.get(id) ?? 0) > 0 && lessonsIn(id) >= (topicCounts.get(id) ?? 0)
   if (folders.length === 0) {
     return (
       <div className="bulk-box">
@@ -45,7 +47,7 @@ export default function FolderLessonList({ classId, lessonPath }: Props) {
     )
   }
 
-  const needLesson = folders.filter((f) => withText.has(f.id) && !complete(f.id))
+  const needLesson = folders.filter((f) => needing.has(f.id))
 
   return (
     <>
@@ -60,9 +62,8 @@ export default function FolderLessonList({ classId, lessonPath }: Props) {
           </>
         ) : (
           <BulkGenerateButton
-            kind="lesson"
             folderIds={needLesson.map((f) => f.id)}
-            allDoneText="Every folder with content has a lesson."
+            allDoneText="Every folder with content has its flashcards and lessons."
           />
         )}
       </div>
@@ -92,7 +93,7 @@ export default function FolderLessonList({ classId, lessonPath }: Props) {
                     Open lesson
                   </Link>
                 )}
-                <GenerateButton folderId={f.id} kind="lesson" small />
+                <GenerateButton folderId={f.id} small />
               </div>
             </li>
           )

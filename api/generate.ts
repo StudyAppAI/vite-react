@@ -163,7 +163,7 @@ function readFlashcardInput(body: Record<string, unknown>): FlashcardInput {
     if (!row) return []
     return [{ ...row, existingQuestions: list((t as Record<string, unknown>).existingQuestions).filter(isText) }]
   })
-  if (topics.length === 0) throw new BadInput('This folder’s topic table is empty.')
+  if (topics.length === 0) throw new BadInput('This folder has no study content yet.')
   return { className: text(body.className, 'Untitled class'), folderName: text(body.folderName, 'Untitled folder'), topics }
 }
 

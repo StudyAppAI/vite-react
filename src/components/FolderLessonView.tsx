@@ -23,7 +23,7 @@ export default function FolderLessonView({ folderId }: { folderId: number }) {
     return (
       <div className="empty-state">
         <p className="empty-title">No lesson yet</p>
-        <p className="row-detail">Use “Generate interactive lesson” on the Learn list to make one.</p>
+        <p className="row-detail">Tap “Generate content” for this folder to make its lessons.</p>
       </div>
     )
   }

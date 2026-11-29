@@ -589,16 +589,3 @@ async function removeFoldersFromSets(folderIds: number[]) {
 export async function getTopicsForFolder(folderId: number): Promise<Topic[]> {
   return (await db.topics.where('folderId').equals(folderId).toArray()).sort((a, b) => a.order - b.order)
 }
-
-// "Rebuild topics from all files": empties the folder's topic table, with the
-// flashcards and lessons made from it, and marks every file as unread.
-export async function clearTopicTable(folderId: number): Promise<void> {
-  await db.transaction('rw', [db.topics, db.topicLessons, db.flashcards, db.reviewResults, db.files], async () => {
-    const cardIds = (await db.flashcards.where('folderId').equals(folderId).primaryKeys()) as number[]
-    await db.reviewResults.where('flashcardId').anyOf(cardIds).delete()
-    await db.flashcards.where('folderId').equals(folderId).delete()
-    await db.topicLessons.where('folderId').equals(folderId).delete()
-    await db.topics.where('folderId').equals(folderId).delete()
-    await db.files.where('folderId').equals(folderId).modify({ inTopicTable: false })
-  })
-}

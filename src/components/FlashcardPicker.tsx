@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { addStudySet, db, getClassesInOrder, type Folder, type StudyClass } from '../db.ts'
+import { getFolderState, needsContent } from '../ai/actions.ts'
 import { plural } from '../hooks.ts'
 import FolderBadge from './FolderBadge.tsx'
 import GenerateButton from './GenerateButton.tsx'
@@ -23,6 +24,7 @@ interface Data {
   byClass: Map<number, Folder[]>
   cardCounts: Map<number, number>
   withText: Set<number> // folders that have content with readable text
+  needing: Set<number> // folders with content and something new to make
 }
 
 // The one Flashcards picker: (classes →) folders with Select all and
@@ -46,14 +48,16 @@ export default function FlashcardPicker({ classId, sessionPath }: Props) {
     await db.files.each((f) => {
       if (f.folderId !== null && f.extractedText) withText.add(f.folderId)
     })
-    return { classes, byClass, cardCounts, withText }
+    const needing = new Set<number>()
+    for (const id of withText) if (needsContent(await getFolderState(id))) needing.add(id)
+    return { classes, byClass, cardCounts, withText, needing }
   }, [classId])
   const [pickedClasses, setPickedClasses] = useState<Set<number>>(new Set())
   const [pickedFolders, setPickedFolders] = useState<Set<number>>(new Set())
   const [savingSet, setSavingSet] = useState(false)
 
   if (!data) return null
-  const { classes, byClass, cardCounts, withText } = data
+  const { classes, byClass, cardCounts, withText, needing } = data
   const foldersOf = (id: number) => byClass.get(id) ?? []
 
   const shownClasses = classId === undefined ? classes.filter((c) => pickedClasses.has(c.id)) : classes
@@ -61,12 +65,12 @@ export default function FlashcardPicker({ classId, sessionPath }: Props) {
   const chosen = shownFolders.filter((f) => pickedFolders.has(f.id))
   const cardTotal = chosen.reduce((sum, f) => sum + (cardCounts.get(f.id) ?? 0), 0)
 
-  // "Generate flashcards for N folders": the ticked folders, or every folder
+  // "Generate content for N folders": the ticked folders, or every folder
   // in the chosen classes when none are ticked. Only folders with content
   // and no cards yet.
   const scope = chosen.length > 0 ? chosen : shownFolders
   const scopeWithText = scope.filter((f) => withText.has(f.id))
-  const needCards = scopeWithText.filter((f) => (cardCounts.get(f.id) ?? 0) === 0)
+  const needCards = scopeWithText.filter((f) => needing.has(f.id))
   const empty = scope.filter((f) => !withText.has(f.id))
   const classOf = new Map(classes.map((c) => [c.id, c.name]))
 
@@ -160,7 +164,7 @@ export default function FlashcardPicker({ classId, sessionPath }: Props) {
                         <span className="row-detail">{count === 0 ? 'No cards' : plural(count, 'card')}</span>
                       </button>
                       <div className="row-action">
-                        <GenerateButton folderId={f.id} kind="flashcards" small />
+                        <GenerateButton folderId={f.id} small />
                       </div>
                     </li>
                   )
@@ -180,9 +184,8 @@ export default function FlashcardPicker({ classId, sessionPath }: Props) {
             </p>
           ) : (
             <BulkGenerateButton
-              kind="flashcards"
               folderIds={needCards.map((f) => f.id)}
-              allDoneText={`Every ${chosen.length > 0 ? 'selected ' : ''}folder with content has flashcards.`}
+              allDoneText={`Every ${chosen.length > 0 ? 'selected ' : ''}folder with content has its flashcards and lessons.`}
             />
           )}
           {empty.length > 0 && (

@@ -2,12 +2,14 @@
 // action name and content to /api/generate, which holds the prompts and the
 // Claude API key. No prompt text or key is in the app.
 //
-// How it fits together:
-//   1. A folder's files are read once into its topic table (buildTopicTable).
-//   2. Claude fills question rows for each topic; every row becomes a
-//      multiple-choice flashcard (generateFlashcards / addMoreFlashcards).
-//   3. Each topic gets a visual lesson (generateLesson), which can get more
-//      practice questions and examples later.
+// The user sees one button per folder, "Generate content". Behind it, in order:
+//   1. buildTopicTable: the folder's new files are read once into its topic
+//      table (saved on the device; the user never sees it as a table).
+//   2. generateFlashcards / addMoreFlashcards: Claude fills question rows for
+//      the topics; every row becomes a multiple-choice flashcard.
+//   3. generateLesson: each new or changed topic gets a visual lesson, made
+//      from the topic and its questions.
+// When everything is made, the same button reads "Generate more flashcards".
 
 import { useSyncExternalStore } from 'react'
 import {
@@ -20,8 +22,6 @@ import {
   type TopicLesson,
 } from '../db.ts'
 import { getToken } from '../auth.ts'
-
-export type GenerateKind = 'flashcards' | 'lesson'
 
 export class GenerateError extends Error {}
 
@@ -68,8 +68,32 @@ export function useIsRunning(key: string): boolean {
   return current.split('|').includes(key)
 }
 
-export function useIsGenerating(folderId: number, kind: GenerateKind): boolean {
-  return useIsRunning(`${kind}:${folderId}`)
+export function useIsGenerating(folderId: number): boolean {
+  return useIsRunning(`content:${folderId}`)
+}
+
+// ---------- Progress messages ----------
+// What a running folder is doing right now, e.g. "Making flashcards…".
+
+const statuses = new Map<string, string>()
+let statusVersion = 0
+
+function setStatus(statusKey: string, text: string | null) {
+  if (text) statuses.set(statusKey, text)
+  else statuses.delete(statusKey)
+  statusVersion++
+  listeners.forEach((l) => l())
+}
+
+export function useStatus(statusKey: string): string | null {
+  useSyncExternalStore(
+    (l) => {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    },
+    () => statusVersion,
+  )
+  return statuses.get(statusKey) ?? null
 }
 
 // ---------- Talking to the server ----------
@@ -188,40 +212,16 @@ async function readIntoTopicTable(folderId: number): Promise<{ added: number[]; 
   return { added, updated }
 }
 
-// Makes sure the topic table has every file in it, and returns its topics.
-async function topicsReady(folderId: number): Promise<Topic[]> {
-  if ((await unreadFiles(folderId)).length > 0) await readIntoTopicTable(folderId)
-  const topics = await getTopicsForFolder(folderId)
-  if (topics.length === 0) throw new GenerateError('Add content first.')
-  return topics
-}
-
 // ---------- 2. Flashcards ----------
 
-// "Generate flashcards", when the folder has files not read yet:
-//   1. buildTopicTable reads those files into the topic table, then
-//   2. generateFlashcards makes 5 questions for each new topic, and
-//      addMoreFlashcards makes 3 for each existing topic the files added to.
-// "Add more flashcards", when every file has been read: works from the topic
-//   table only, 3 more questions per topic (5 for a topic with none).
-// Every row Claude returns becomes a flashcard under its topic.
-// Returns how many flashcards were added.
-async function fillQuestions(folderId: number): Promise<number> {
+// Asks Claude for question rows: 5 for each topic in `fresh`
+// (generateFlashcards), 3 for each topic in `more` (addMoreFlashcards).
+// Every row becomes a flashcard under its topic. Returns how many were made.
+async function askForQuestions(folderId: number, fresh: Topic[], more: Topic[]): Promise<number> {
   const { folder, className, folderName } = await folderContext(folderId)
-  const hasNewFiles = (await unreadFiles(folderId)).length > 0
-  const { added, updated } = hasNewFiles ? await readIntoTopicTable(folderId) : { added: [], updated: [] }
-
   const topics = await getTopicsForFolder(folderId)
-  if (topics.length === 0) throw new GenerateError('Add content first.')
   const cards = await db.flashcards.where('folderId').equals(folderId).toArray()
   const questionsOf = (t: Topic) => cards.filter((c) => c.topicId === t.id).map((c) => c.question)
-
-  // Which topics to ask about.
-  const wanted = hasNewFiles ? topics.filter((t) => added.includes(t.id) || updated.includes(t.id)) : topics
-  const fresh = wanted.filter((t) => questionsOf(t).length === 0)
-  const more = wanted.filter((t) => questionsOf(t).length > 0)
-  // Also cover any older topic that somehow has no questions yet.
-  if (hasNewFiles) fresh.push(...topics.filter((t) => !wanted.includes(t) && questionsOf(t).length === 0))
   const byName = new Map(topics.map((t) => [key(t.name), t]))
 
   let made = 0
@@ -313,28 +313,6 @@ export async function generateTopicLesson(topicId: number): Promise<string> {
   })
 }
 
-// Makes lessons for the folder's topics: the ones without a lesson, or every
-// topic when all of them already have one ("Regenerate lesson").
-async function fillLessons(folderId: number): Promise<string> {
-  const topics = await topicsReady(folderId)
-  const have = new Set((await db.topicLessons.where('folderId').equals(folderId).toArray()).map((l) => l.topicId))
-  const missing = topics.filter((t) => !have.has(t.id))
-  const todo = missing.length > 0 ? missing : topics
-  const failed: string[] = []
-  for (const t of todo) {
-    try {
-      await generateTopicLesson(t.id)
-    } catch (e) {
-      if (e instanceof GenerateError && /internet|access code|reach the server/i.test(e.message)) throw e
-      failed.push(`${t.name}: ${e instanceof Error ? e.message : 'failed'}`)
-    }
-  }
-  const made = todo.length - failed.length
-  return failed.length
-    ? `Made lessons for ${plural(made, 'topic')}. ${failed.join(' ')}`
-    : `Made lessons for ${plural(made, 'topic')}.`
-}
-
 // "Another practice question" at the end of a topic's lesson.
 export async function addPracticeQuestion(topicId: number): Promise<string> {
   return exclusively(`practice:${topicId}`, async () => {
@@ -381,22 +359,116 @@ async function lessonContext(topicId: number) {
   return { topic, lesson, className: studyClass?.name ?? '' }
 }
 
-// ---------- The function every folder Generate button calls ----------
-// kind "flashcards": Generate flashcards / Add more flashcards.
-// kind "lesson": Generate interactive lesson / Regenerate lesson.
+// ---------- What a folder still needs ----------
+
+export interface FolderState {
+  hasText: boolean // some content has readable text
+  reading: boolean // some upload's text is still being read
+  newFiles: number // files not read into the topic table yet
+  topics: number
+  topicsWithoutQuestions: number
+  topicsWithoutLesson: number
+  flashcards: number
+  lessons: number
+}
+
+export async function getFolderState(folderId: number): Promise<FolderState> {
+  const items = await db.files.where('folderId').equals(folderId).toArray()
+  const topics = await db.topics.where('folderId').equals(folderId).toArray()
+  const cards = await db.flashcards.where('folderId').equals(folderId).toArray()
+  const lessons = await db.topicLessons.where('folderId').equals(folderId).toArray()
+  const withQuestions = new Set(cards.map((c) => c.topicId))
+  const withLesson = new Set(lessons.map((l) => l.topicId))
+  return {
+    hasText: items.some((i) => i.extractedText),
+    reading: items.some((i) => i.extractedText === null && !i.extractionError),
+    newFiles: items.filter((i) => i.extractedText && !i.inTopicTable).length,
+    topics: topics.length,
+    topicsWithoutQuestions: topics.filter((t) => !withQuestions.has(t.id)).length,
+    topicsWithoutLesson: topics.filter((t) => !withLesson.has(t.id)).length,
+    flashcards: cards.length,
+    lessons: lessons.length,
+  }
+}
+
+// True when the folder has something new to make: unread files, or topics
+// still missing their flashcards or lesson. Then the button reads "Generate
+// content"; otherwise "Generate more flashcards".
+export function needsContent(state: FolderState): boolean {
+  return state.newFiles > 0 || state.topicsWithoutQuestions > 0 || state.topicsWithoutLesson > 0 || state.topics === 0
+}
+
+// ---------- The one function every Generate button calls ----------
+// "Generate content":
+//   1. reads new files into the topic table (buildTopicTable),
+//   2. makes flashcards: 5 for each new topic, 3 more for each topic the new
+//      files added to (generateFlashcards / addMoreFlashcards),
+//   3. makes a visual lesson for each new or changed topic, and for any topic
+//      still without one (generateLesson).
+// "Generate more flashcards" (nothing new to make): 3 more per topic.
 // Returns a short message saying what happened.
 
-export async function generateForFolder(folderId: number, kind: GenerateKind): Promise<string> {
-  return exclusively(`${kind}:${folderId}`, async () => {
-    if (kind === 'lesson') return fillLessons(folderId)
-    const added = await fillQuestions(folderId)
-    return added === 0 ? 'No new flashcards were made. Try again.' : `Added ${plural(added, 'flashcard')}.`
+export async function generateForFolder(folderId: number): Promise<string> {
+  const statusKey = `content:${folderId}`
+  return exclusively(statusKey, async () => {
+    try {
+      const state = await getFolderState(folderId)
+      if (!state.hasText) throw new GenerateError('Add content first.')
+
+      // Nothing new: more flashcards from what's already there.
+      if (!needsContent(state)) {
+        setStatus(statusKey, 'Making more flashcards…')
+        const made = await askForQuestions(folderId, [], await getTopicsForFolder(folderId))
+        return made === 0 ? 'No new flashcards were made. Try again.' : `Added ${plural(made, 'flashcard')}.`
+      }
+
+      // 1. Read new files.
+      let added: number[] = []
+      let updated: number[] = []
+      if (state.newFiles > 0) {
+        setStatus(statusKey, `Reading ${plural(state.newFiles, 'new file')}…`)
+        ;({ added, updated } = await readIntoTopicTable(folderId))
+      }
+      const topics = await getTopicsForFolder(folderId)
+      if (topics.length === 0) throw new GenerateError('No study content was found in these files.')
+
+      // 2. Flashcards.
+      const cards = await db.flashcards.where('folderId').equals(folderId).toArray()
+      const hasQuestions = (t: Topic) => cards.some((c) => c.topicId === t.id)
+      const fresh = topics.filter((t) => !hasQuestions(t))
+      const more = topics.filter((t) => hasQuestions(t) && updated.includes(t.id))
+      setStatus(statusKey, 'Making flashcards…')
+      const made = await askForQuestions(folderId, fresh, more)
+
+      // 3. Lessons.
+      const withLesson = new Set(
+        (await db.topicLessons.where('folderId').equals(folderId).toArray()).map((l) => l.topicId),
+      )
+      const needLesson = topics.filter((t) => !withLesson.has(t.id) || added.includes(t.id) || updated.includes(t.id))
+      const failed: string[] = []
+      for (const [i, t] of needLesson.entries()) {
+        setStatus(statusKey, `Making lessons (${i + 1} of ${needLesson.length})…`)
+        try {
+          await generateTopicLesson(t.id)
+        } catch (e) {
+          if (e instanceof GenerateError && /internet|access code|reach the server|setup problem/i.test(e.message)) throw e
+          failed.push(t.name)
+        }
+      }
+
+      const lessonsMade = needLesson.length - failed.length
+      const summary = `Made ${plural(made, 'flashcard')} and ${plural(lessonsMade, 'lesson')}.`
+      return failed.length
+        ? `${summary} Some lessons didn’t finish (${failed.join(', ')}). Tap Generate content to try them again.`
+        : summary
+    } finally {
+      setStatus(statusKey, null)
+    }
   })
 }
 
 // ---------- Several folders at once ----------
-// Used by "Generate flashcards for N folders" and "Generate lessons for N
-// folders". Runs generateForFolder() for each folder in turn.
+// "Generate content for N folders": runs generateForFolder() for each folder.
 
 export interface BulkResult {
   done: number
@@ -405,13 +477,12 @@ export interface BulkResult {
 
 export async function generateForFolders(
   folderIds: number[],
-  kind: GenerateKind,
   onProgress: (finished: number) => void,
 ): Promise<BulkResult> {
   const result: BulkResult = { done: 0, failed: [] }
   for (const [i, folderId] of folderIds.entries()) {
     try {
-      await generateForFolder(folderId, kind)
+      await generateForFolder(folderId)
       result.done++
     } catch (e) {
       const folder = await db.folders.get(folderId)
@@ -420,7 +491,7 @@ export async function generateForFolders(
         message: e instanceof Error ? e.message : 'Something went wrong.',
       })
       // Without internet or a valid code, the rest would fail the same way.
-      if (e instanceof GenerateError && /internet|access code|reach the server/i.test(e.message)) break
+      if (e instanceof GenerateError && /internet|access code|reach the server|setup problem/i.test(e.message)) break
     }
     onProgress(i + 1)
   }

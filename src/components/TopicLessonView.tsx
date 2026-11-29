@@ -78,7 +78,7 @@ export default function TopicLessonView({ topicId }: { topicId: number }) {
           onClick={() => run(() => generateTopicLesson(topicId))}
         >
           {making && <span className="spinner" aria-hidden="true" />}
-          {making ? 'Generating lesson…' : 'Generate lesson for this topic'}
+          {making ? 'Generating lesson…' : 'Generate this lesson'}
         </button>
         {!online && <p className="generate-note">Needs internet</p>}
         {status}
