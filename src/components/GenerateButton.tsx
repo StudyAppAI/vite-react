@@ -44,7 +44,7 @@ export default function GenerateButton({ folderId, small = false, linkWhenEmpty 
         <Link className="generate-button add-content" to={`/classes/${folder.classId}/content/${folder.id}`}>
           Add content to {folder.name} <span aria-hidden="true">›</span>
         </Link>
-        <p className="generate-note">Flashcards and lessons can be made once this folder has files or text.</p>
+        <p className="generate-note">Flashcards and lessons can be made once this folder has files, text or topics you want covered.</p>
       </div>
     )
   }
@@ -53,7 +53,7 @@ export default function GenerateButton({ folderId, small = false, linkWhenEmpty 
   const blocked = !state.hasText
     ? state.reading
       ? 'Reading your files…'
-      : 'Add content first: no files or text in this folder yet'
+      : 'Add content or topics you want covered first'
     : !online
       ? 'Needs internet'
       : null

@@ -31,6 +31,8 @@ export interface BuildTopicTableInput {
   folderName: string
   files: { name: string; text: string }[]
   existingTopics: TopicRow[]
+  courseDescription: string // the class's rough syllabus or course description, or ''
+  topicsWanted: string // topics the student wants covered in this folder, or ''
 }
 
 export interface FlashcardInput {
@@ -99,19 +101,29 @@ Make one row for every topic covered in the material. Each row has:
 Leave out anything that is not study content: page headers and footers, repeated slide titles, logos, dates, grading, office hours and other course logistics. Something like a school name, a course code or a slide header is not a topic. Lecture content is: a fact being stated, a definition, a rule, a worked example, or a study being quoted.
 Do not split one idea into many tiny topics, and do not merge different ideas into one topic.
 
-Some topics may already be in the table; they are listed before the files. If the new files add to one of them, return that topic with exactly the same name, with courseContent and explanation rewritten to include both what was there and what the new files add. Return only new topics and topics you changed.`,
-  user: ({ className, folderName, files, existingTopics }) => `Class: ${className}
+Some topics may already be in the table; they are listed before the files. If the new files add to one of them, return that topic with exactly the same name, with courseContent and explanation rewritten to include both what was there and what the new files add. Return only new topics and topics you changed.
+
+The student may list topics they want covered in this folder. Make sure each of them has a row. When a wanted topic is not in the files, or there are no files, write its row from your own knowledge at the level the class and course description suggest: courseContent then holds the key facts, definitions and examples a course would teach for it, and sourceFiles is "Topics you asked for". The course description, if given, is background on the class: use it to pick the right level and wording, but do not make rows for the whole syllabus.`,
+  user: ({ className, folderName, files, existingTopics, courseDescription, topicsWanted }) => `Class: ${className}
 Folder: ${folderName}
+
+<course_description>
+${courseDescription || '(none given)'}
+</course_description>
+
+<topics_the_student_wants_covered>
+${topicsWanted || '(none given)'}
+</topics_the_student_wants_covered>
 
 <topics_already_in_the_table>
 ${existingTopics.length ? existingTopics.map(topicBlock).join('\n') : '(none yet)'}
 </topics_already_in_the_table>
 
 <files>
-${files.map((f) => `<file name="${f.name}">\n${f.text}\n</file>`).join('\n')}
+${files.length ? files.map((f) => `<file name="${f.name}">\n${f.text}\n</file>`).join('\n') : '(no files: build the rows from the topics the student wants covered)'}
 </files>
 
-Fill in the topic table for these files.`,
+Fill in the topic table.`,
 }
 
 // ---------------------------------------------------------------------------

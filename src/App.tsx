@@ -15,6 +15,9 @@ import ClassLearnTab from './screens/ClassLearnTab.tsx'
 import FolderScreen from './screens/FolderScreen.tsx'
 import SessionScreen from './screens/SessionScreen.tsx'
 import FlashcardsScreen from './screens/FlashcardsScreen.tsx'
+import ManageDecksScreen from './screens/ManageDecksScreen.tsx'
+import DeckEditorScreen from './screens/DeckEditorScreen.tsx'
+import PerformanceScreen from './screens/PerformanceScreen.tsx'
 import LearnScreen from './screens/LearnScreen.tsx'
 import LearnClassScreen from './screens/LearnClassScreen.tsx'
 import LessonScreen from './screens/LessonScreen.tsx'
@@ -61,6 +64,9 @@ export default function App() {
 
           <Route path="flashcards" element={<FlashcardsScreen />} />
           <Route path="flashcards/session" element={<SessionScreen />} />
+          <Route path="flashcards/manage" element={<ManageDecksScreen />} />
+          <Route path="flashcards/manage/:folderId" element={<DeckEditorScreen />} />
+          <Route path="flashcards/performance" element={<PerformanceScreen />} />
 
           <Route path="learn" element={<LearnScreen />} />
           <Route path="learn/:classId" element={<LearnClassScreen />} />

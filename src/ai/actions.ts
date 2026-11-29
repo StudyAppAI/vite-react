@@ -14,6 +14,7 @@
 import { useSyncExternalStore } from 'react'
 import {
   db,
+  getSyllabus,
   getTopicsForFolder,
   type LessonExample,
   type LessonStep,
@@ -175,7 +176,13 @@ async function folderContext(folderId: number) {
   const folder = await db.folders.get(folderId)
   if (!folder) throw new GenerateError('This folder no longer exists.')
   const studyClass = await db.classes.get(folder.classId)
-  return { folder, className: studyClass?.name ?? '', folderName: folder.name }
+  const syllabus = await getSyllabus(folder.classId)
+  return {
+    folder,
+    className: studyClass?.name ?? '',
+    folderName: folder.name,
+    courseDescription: syllabus?.extractedText?.slice(0, 20000) ?? '',
+  }
 }
 
 // ---------- 1. Topic table ----------
@@ -192,13 +199,16 @@ async function readIntoTopicTable(
   folderId: number,
   signal: AbortSignal,
 ): Promise<{ added: number[]; updated: number[] }> {
-  const { folder, className, folderName } = await folderContext(folderId)
+  const { folder, className, folderName, courseDescription } = await folderContext(folderId)
   const files = await unreadFiles(folderId)
+  const topicsWanted = folder.topicsWanted?.trim() ?? ''
+  const newWanted = topicsWanted !== '' && topicsWanted !== (folder.topicsWantedRead ?? '')
   const added: number[] = []
   const updated: number[] = []
-  if (files.length === 0) return { added, updated }
+  if (files.length === 0 && !newWanted) return { added, updated }
 
-  // Send the files in batches so a very large folder still fits.
+  // Send the files in batches so a very large folder still fits. With no new
+  // files but new wanted topics, one batch with no files is sent.
   const batches: (typeof files)[] = [[]]
   let size = 0
   for (const f of files) {
@@ -219,6 +229,8 @@ async function readIntoTopicTable(
       folderName,
       files: batch.map((f) => ({ name: f.name, text: f.extractedText })),
       existingTopics: existing.map(topicRow),
+      courseDescription,
+      topicsWanted,
     }, signal)
     const rows = Array.isArray(data.topics) ? data.topics : []
     await db.transaction('rw', db.topics, db.files, async () => {
@@ -251,6 +263,7 @@ async function readIntoTopicTable(
       for (const f of batch) await db.files.update(f.id, { inTopicTable: true })
     })
   }
+  if (topicsWanted) await db.folders.update(folderId, { topicsWantedRead: topicsWanted })
   return { added, updated }
 }
 
@@ -404,9 +417,10 @@ async function lessonContext(topicId: number) {
 // ---------- What a folder still needs ----------
 
 export interface FolderState {
-  hasText: boolean // some content has readable text
+  hasText: boolean // some content has readable text, or topics the user wants covered
   reading: boolean // some upload's text is still being read
   newFiles: number // files not read into the topic table yet
+  newTopicsWanted: boolean // "Topics you want covered" changed since it was last read
   topics: number
   topicsWithoutQuestions: number
   topicsWithoutLesson: number
@@ -415,6 +429,8 @@ export interface FolderState {
 }
 
 export async function getFolderState(folderId: number): Promise<FolderState> {
+  const folder = await db.folders.get(folderId)
+  const wanted = folder?.topicsWanted?.trim() ?? ''
   const items = await db.files.where('folderId').equals(folderId).toArray()
   const topics = await db.topics.where('folderId').equals(folderId).toArray()
   const cards = await db.flashcards.where('folderId').equals(folderId).toArray()
@@ -422,9 +438,10 @@ export async function getFolderState(folderId: number): Promise<FolderState> {
   const withQuestions = new Set(cards.map((c) => c.topicId))
   const withLesson = new Set(lessons.map((l) => l.topicId))
   return {
-    hasText: items.some((i) => i.extractedText),
+    hasText: items.some((i) => i.extractedText) || wanted !== '',
     reading: items.some((i) => i.extractedText === null && !i.extractionError),
     newFiles: items.filter((i) => i.extractedText && !i.inTopicTable).length,
+    newTopicsWanted: wanted !== '' && wanted !== (folder?.topicsWantedRead ?? ''),
     topics: topics.length,
     topicsWithoutQuestions: topics.filter((t) => !withQuestions.has(t.id)).length,
     topicsWithoutLesson: topics.filter((t) => !withLesson.has(t.id)).length,
@@ -437,7 +454,7 @@ export async function getFolderState(folderId: number): Promise<FolderState> {
 // still missing their flashcards or lesson. Then the button reads "Generate
 // content"; otherwise "Generate more flashcards".
 export function needsContent(state: FolderState): boolean {
-  return state.newFiles > 0 || state.topicsWithoutQuestions > 0 || state.topicsWithoutLesson > 0 || state.topics === 0
+  return state.newFiles > 0 || state.newTopicsWanted || state.topicsWithoutQuestions > 0 || state.topicsWithoutLesson > 0 || state.topics === 0
 }
 
 // ---------- The one function every Generate button calls ----------
@@ -455,7 +472,7 @@ export async function generateForFolder(folderId: number, parent?: AbortSignal):
   return exclusively(statusKey, async (signal) => {
     try {
       const state = await getFolderState(folderId)
-      if (!state.hasText) throw new GenerateError('Add content first.')
+      if (!state.hasText) throw new GenerateError('Add content or topics you want covered first.')
 
       // Nothing new: more flashcards from what's already there.
       if (!needsContent(state)) {
@@ -467,8 +484,11 @@ export async function generateForFolder(folderId: number, parent?: AbortSignal):
       // 1. Read new files.
       let added: number[] = []
       let updated: number[] = []
-      if (state.newFiles > 0) {
-        setStatus(statusKey, `Reading ${plural(state.newFiles, 'new file')}…`)
+      if (state.newFiles > 0 || state.newTopicsWanted) {
+        setStatus(
+          statusKey,
+          state.newFiles > 0 ? `Reading ${plural(state.newFiles, 'new file')}…` : 'Reading the topics you asked for…',
+        )
         ;({ added, updated } = await readIntoTopicTable(folderId, signal))
       }
       const topics = await getTopicsForFolder(folderId)

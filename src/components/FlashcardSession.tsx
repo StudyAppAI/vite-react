@@ -140,12 +140,14 @@ export default function FlashcardSession({ folderIds, onDone }: Props) {
                   {c.topicName && <p className="missed-topic">Topic: {c.topicName}</p>}
                   <p className="missed-front">{c.question}</p>
                   <p className="missed-back">Answer: {c.correctAnswer}</p>
-                  <button
-                    className="text-action left"
-                    onClick={() => setLesson({ folderId: c.folderId, topicId: c.topicId })}
-                  >
-                    See Lesson For This Question
-                  </button>
+                  {c.topicName && (
+                    <button
+                      className="text-action left"
+                      onClick={() => setLesson({ folderId: c.folderId, topicId: c.topicId })}
+                    >
+                      See Lesson For This Question
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
@@ -268,9 +270,11 @@ export default function FlashcardSession({ folderIds, onDone }: Props) {
           {index + 1 >= cards.length ? 'See my score' : 'Next card'}
         </button>
       )}
-      <button className="secondary block" onClick={() => setLesson({ folderId: card.folderId, topicId: card.topicId })}>
-        See Lesson For This Question
-      </button>
+      {card.topicName && (
+        <button className="secondary block" onClick={() => setLesson({ folderId: card.folderId, topicId: card.topicId })}>
+          See Lesson For This Question
+        </button>
+      )}
 
       {lessonPlayer}
     </div>

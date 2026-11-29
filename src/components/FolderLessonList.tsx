@@ -6,7 +6,6 @@ import FolderBadge from './FolderBadge.tsx'
 import GenerateButton from './GenerateButton.tsx'
 import BulkGenerateButton from './BulkGenerateButton.tsx'
 import { getFolderState, needsContent } from '../ai/actions.ts'
-import LearnTopicButton from './LearnTopicButton.tsx'
 
 interface Props {
   classId: number
@@ -41,8 +40,7 @@ export default function FolderLessonList({ classId, lessonPath }: Props) {
   if (folders.length === 0) {
     return (
       <div className="bulk-box">
-        <p className="notice-text">This class has no folders yet. Add one in Course Content, or learn a new topic instead.</p>
-        <LearnTopicButton />
+        <p className="notice-text">This class has no folders yet. Add one in Course Content.</p>
       </div>
     )
   }
@@ -55,10 +53,9 @@ export default function FolderLessonList({ classId, lessonPath }: Props) {
         {withText.size === 0 ? (
           <>
             <p className="notice-text">
-              There’s no content in this class to generate lessons from. Add files or text in Course Content, or
-              learn a new topic instead.
+              There’s no content in this class to generate lessons from. Add files, text or topics you want
+              covered in Course Content.
             </p>
-            <LearnTopicButton />
           </>
         ) : (
           <BulkGenerateButton

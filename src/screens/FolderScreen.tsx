@@ -15,6 +15,7 @@ import {
   deleteFile,
   deleteFolder,
   renameFolder,
+  setTopicsWanted,
   type StoredFile,
 } from '../db.ts'
 import { readPendingFiles } from '../extract.ts'
@@ -114,11 +115,13 @@ export default function FolderScreen() {
         </button>
       </div>
 
+      <TopicsWantedBox key={folderId} folderId={folderId} saved={folder.topicsWanted ?? ''} />
+
       <h2 className="section-header">Study material</h2>
       <div className="action-card">
         <p className="row-detail">
           {cardCount === 0 && lessons.lessons === 0
-            ? 'Upload content, then tap Generate content to make flashcards and lessons.'
+            ? 'Add content or topics you want covered, then tap Generate content to make flashcards and lessons.'
             : `${plural(cardCount, 'flashcard')} · ${plural(lessons.lessons, 'lesson')}`}
         </p>
         <GenerateButton folderId={folderId} linkWhenEmpty={false} />
@@ -131,6 +134,32 @@ export default function FolderScreen() {
           onClose={() => setPasting(false)}
         />
       )}
+    </>
+  )
+}
+
+// "Topics you want covered": topics to include in this folder, typed by the
+// user. Used the next time Generate content runs, with or without files.
+function TopicsWantedBox({ folderId, saved }: { folderId: number; saved: string }) {
+  const [text, setText] = useState(saved)
+  const changed = text.trim() !== saved.trim()
+  return (
+    <>
+      <h2 className="section-header">Topics you want covered (optional)</h2>
+      <div className="action-card">
+        <textarea
+          className="text-area short"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="e.g. vectors, matrices, determinants, eigenvalues"
+          aria-label="Topics you want covered"
+        />
+        {changed && (
+          <button className="primary block" onClick={() => setTopicsWanted(folderId, text)}>
+            Save topics
+          </button>
+        )}
+      </div>
     </>
   )
 }

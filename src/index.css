@@ -2538,3 +2538,64 @@ select.text-input {
 .deck-empty {
   padding: 14px 0;
 }
+
+/* ---------- Flashcards: tools, deck editor, new class/folder forms ---------- */
+.tools-row {
+  margin-bottom: 16px;
+}
+
+.tools-row a {
+  text-decoration: none;
+}
+
+.card-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.card-row-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.text-action.danger {
+  background: none;
+  height: auto;
+  color: var(--danger);
+}
+
+.draft-list {
+  margin: 0;
+}
+
+.draft-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px 6px 16px;
+}
+
+.draft-item .row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.draft-paste {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Long sheets scroll instead of squashing their fields and buttons. */
+.sheet-body.sheet-scroll > * {
+  flex-shrink: 0;
+}

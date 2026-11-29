@@ -2,14 +2,11 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import Header from '../components/Header.tsx'
-import NameSheet from '../components/NameSheet.tsx'
+import AddClassSheet from '../components/AddClassSheet.tsx'
 import EditableName from '../components/EditableName.tsx'
 import DeleteSectionSheet from '../components/DeleteSectionSheet.tsx'
-import LearnTopicButton from '../components/LearnTopicButton.tsx'
 import { GripIcon, TrashIcon } from '../components/icons.tsx'
 import {
-  addClass,
-  addSection,
   db,
   deleteClass,
   deleteSection,
@@ -26,7 +23,6 @@ import { plural } from '../hooks.ts'
 
 // How long a finger must rest on a class or section before it can be dragged.
 const HOLD_MS = 350
-const SECTION_SUGGESTIONS = ['Upcoming Courses', 'Current Courses', 'Completed Courses']
 
 interface Group {
   section: ClassSection
@@ -54,7 +50,7 @@ export default function ClassesScreen() {
     await db.folders.each((f) => counts.set(f.classId, (counts.get(f.classId) ?? 0) + 1))
     return { classes: await getClassesInOrder(), sections: await getSectionsInOrder(), counts }
   })
-  const [adding, setAdding] = useState<'class' | 'section' | null>(null)
+  const [adding, setAdding] = useState(false)
   const [deletingSection, setDeletingSection] = useState<ClassSection | null>(null)
   const [drag, setDrag] = useState<Dragging | null>(null)
 
@@ -237,15 +233,9 @@ export default function ClassesScreen() {
   return (
     <>
       <Header title="Classes" />
-      <div className="button-row">
-        <button className="primary" onClick={() => setAdding('class')}>
-          + Add class
-        </button>
-        <button className="secondary" onClick={() => setAdding('section')}>
-          + Add section
-        </button>
-      </div>
-      <LearnTopicButton className="secondary block spaced" />
+      <button className="primary block" onClick={() => setAdding(true)}>
+        + Add class
+      </button>
 
       {sections.length === 0 ? (
         <p className="empty">No classes yet. Tap “+ Add class” to add your first one.</p>
@@ -350,31 +340,7 @@ export default function ClassesScreen() {
         </section>
       ))}
 
-      {adding === 'class' && (
-        <NameSheet
-          title="New class"
-          label="Class name"
-          placeholder="e.g. CS 101"
-          submitLabel="Add class"
-          onSubmit={async (name) => {
-            await addClass(name)
-          }}
-          onClose={() => setAdding(null)}
-        />
-      )}
-      {adding === 'section' && (
-        <NameSheet
-          title="New section"
-          label="Section name"
-          placeholder="e.g. Current Courses"
-          suggestions={SECTION_SUGGESTIONS.filter((s) => !sections.some((x) => x.name === s))}
-          submitLabel="Add section"
-          onSubmit={async (name) => {
-            await addSection(name)
-          }}
-          onClose={() => setAdding(null)}
-        />
-      )}
+      {adding && <AddClassSheet onClose={() => setAdding(false)} />}
       {deletingSection && (
         <DeleteSectionSheet
           section={deletingSection}

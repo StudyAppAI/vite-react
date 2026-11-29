@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import NameSheet from '../components/NameSheet.tsx'
+import AddFolderSheet from '../components/AddFolderSheet.tsx'
 import PasteTextSheet from '../components/PasteTextSheet.tsx'
 import Sheet from '../components/Sheet.tsx'
 import FilePicker from '../components/FilePicker.tsx'
@@ -10,7 +10,6 @@ import EditableName from '../components/EditableName.tsx'
 import { TrashIcon } from '../components/icons.tsx'
 import FolderBadge from '../components/FolderBadge.tsx'
 import {
-  addFolder,
   db,
   deleteFile,
   deleteFolder,
@@ -176,15 +175,9 @@ export default function ContentTab() {
         />
       )}
       {adding && (
-        <NameSheet
-          title="New folder"
-          label="Folder name"
-          placeholder="Type a name, e.g. Week 3 or Recursion"
+        <AddFolderSheet
+          classId={classId}
           suggestions={[adding.weekSuggestion, 'Topic: ']}
-          submitLabel="Add folder"
-          onSubmit={async (name) => {
-            await addFolder(classId, name)
-          }}
           onClose={() => setAdding(null)}
         />
       )}

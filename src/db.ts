@@ -34,6 +34,8 @@ export interface Folder {
   name: string
   order: number
   createdAt: number
+  topicsWanted?: string // "Topics you want covered", typed by the user
+  topicsWantedRead?: string // the topicsWanted text last read into the topic table
 }
 
 // What a content item is: an uploaded PDF, PowerPoint or Word file, pasted
@@ -542,6 +544,38 @@ function pastedItem(classId: number, folderId: number | null, name: string, text
     inTopicTable: false,
     createdAt: Date.now(),
   }
+}
+
+export async function setTopicsWanted(folderId: number, text: string) {
+  await db.folders.update(folderId, { topicsWanted: text.trim() })
+}
+
+// A flashcard the user writes themselves. topicId 0 means no topic.
+export async function addCustomFlashcard(
+  folderId: number,
+  topicId: number,
+  question: string,
+  correctAnswer: string,
+  wrongAnswers: string[],
+) {
+  const folder = await db.folders.get(folderId)
+  if (!folder) return
+  await db.flashcards.add({
+    classId: folder.classId,
+    folderId,
+    topicId,
+    question,
+    correctAnswer,
+    wrongAnswers,
+    createdAt: Date.now(),
+  } as Flashcard)
+}
+
+export async function deleteFlashcard(id: number) {
+  await db.transaction('rw', db.flashcards, db.reviewResults, async () => {
+    await db.reviewResults.where('flashcardId').equals(id).delete()
+    await db.flashcards.delete(id)
+  })
 }
 
 export async function addFilesToFolder(classId: number, folderId: number, files: File[]) {

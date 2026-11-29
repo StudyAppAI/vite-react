@@ -202,12 +202,15 @@ const buildTopicTable: ActionSpec<BuildTopicTableInput> = {
       .map((f) => f as Record<string, unknown>)
       .filter((f) => isText(f?.name) && isText(f?.text))
       .map((f) => ({ name: String(f.name), text: String(f.text) }))
-    if (files.length === 0) throw new BadInput('This folder has no text to read.')
+    const topicsWanted = isText(body.topicsWanted) ? body.topicsWanted.trim().slice(0, 4000) : ''
+    if (files.length === 0 && !topicsWanted) throw new BadInput('This folder has no text to read.')
     return {
       className: text(body.className, 'Untitled class'),
       folderName: text(body.folderName, 'Untitled folder'),
       files,
       existingTopics: list(body.existingTopics).flatMap((t) => readTopic(t) ?? []),
+      courseDescription: isText(body.courseDescription) ? body.courseDescription.trim().slice(0, 20000) : '',
+      topicsWanted,
     }
   },
   schema: obj({
