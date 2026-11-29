@@ -2,8 +2,8 @@ import { useState, type FormEvent } from 'react'
 import { createAccount } from '../auth.ts'
 import { useOnline } from '../useOnline.ts'
 
-// Shown on first launch, and after signing out.
-export default function CreateAccountScreen() {
+// Opened from the visitor home page with "Create account".
+export default function CreateAccountScreen({ onBack }: { onBack?: () => void }) {
   const online = useOnline()
   const [name, setName] = useState('')
   const [code, setCode] = useState('')
@@ -26,6 +26,14 @@ export default function CreateAccountScreen() {
 
   return (
     <main className="screen account-gate">
+      {onBack && (
+        <button type="button" className="nav-button gate-back" onClick={onBack}>
+          <span className="back-chevron" aria-hidden="true">
+            ‹
+          </span>
+          Back
+        </button>
+      )}
       <img className="gate-icon" src="/icon.svg" alt="" width={72} height={72} />
       <h1>Create account</h1>
       <p className="subtitle">

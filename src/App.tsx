@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { useAuth } from './auth.ts'
 import Layout from './components/Layout.tsx'
 import CreateAccountScreen from './screens/CreateAccountScreen.tsx'
+import LandingScreen from './screens/LandingScreen.tsx'
 import HomeScreen from './screens/HomeScreen.tsx'
 import ClassesScreen from './screens/ClassesScreen.tsx'
 import ClassLayout from './screens/ClassLayout.tsx'
@@ -16,12 +18,27 @@ import LearnClassScreen from './screens/LearnClassScreen.tsx'
 import LessonScreen from './screens/LessonScreen.tsx'
 import AccountScreen from './screens/AccountScreen.tsx'
 
+// What a visitor without an account sees: the home page, then the sign-up form.
+function Visitor() {
+  const [signingUp, setSigningUp] = useState(false)
+  if (signingUp) return <CreateAccountScreen onBack={() => setSigningUp(false)} />
+  return (
+    <LandingScreen
+      onCreateAccount={() => {
+        window.scrollTo(0, 0)
+        setSigningUp(true)
+      }}
+    />
+  )
+}
+
 export default function App() {
   const { token } = useAuth()
 
   // No saved token: ask for name and access code. With a token the app never
   // checks the server on launch, so it opens offline.
-  if (!token) return <CreateAccountScreen />
+  // No saved token: the visitor home page, with Create account.
+  if (!token) return <Visitor />
 
   return (
     <BrowserRouter>
