@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { generateForFolders } from '../ai/actions.ts'
 import { plural } from '../hooks.ts'
 import { useOnline } from '../useOnline.ts'
@@ -15,6 +15,7 @@ export default function BulkGenerateButton({ folderIds, allDoneText }: Props) {
   const online = useOnline()
   const [running, setRunning] = useState<{ finished: number; total: number } | null>(null)
   const [result, setResult] = useState<{ text: string; error: boolean } | null>(null)
+  const controller = useRef<AbortController | null>(null)
 
   const count = folderIds.length
 
@@ -22,8 +23,21 @@ export default function BulkGenerateButton({ folderIds, allDoneText }: Props) {
     const ids = [...folderIds]
     setResult(null)
     setRunning({ finished: 0, total: ids.length })
-    const outcome = await generateForFolders(ids, (finished) => setRunning({ finished, total: ids.length }))
+    controller.current = new AbortController()
+    const outcome = await generateForFolders(
+      ids,
+      (finished) => setRunning({ finished, total: ids.length }),
+      controller.current.signal,
+    )
+    controller.current = null
     setRunning(null)
+    if (outcome.cancelled) {
+      setResult({
+        text: outcome.done ? `Cancelled after ${plural(outcome.done, 'folder')}.` : 'Cancelled.',
+        error: false,
+      })
+      return
+    }
     const failures = outcome.failed.map((f) => `${f.folderName}: ${f.message}`).join(' ')
     setResult({
       text: outcome.failed.length
@@ -46,7 +60,14 @@ export default function BulkGenerateButton({ folderIds, allDoneText }: Props) {
         </button>
       )}
       {!online && !running && count > 0 && <p className="generate-note">Needs internet</p>}
-      {running && <p className="generate-note">Each folder can take a few minutes.</p>}
+      {running && (
+        <>
+          <button type="button" className="cancel-button" onClick={() => controller.current?.abort()}>
+            Cancel
+          </button>
+          <p className="generate-note">Each folder can take a few minutes.</p>
+        </>
+      )}
       {result && !running && (
         <p className={`generate-note ${result.error ? 'error-text' : 'success-text'}`} role="status">
           {result.text}

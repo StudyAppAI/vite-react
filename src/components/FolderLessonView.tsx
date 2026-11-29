@@ -1,23 +1,28 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, getTopicsForFolder } from '../db.ts'
 import { plural } from '../hooks.ts'
-import TopicLessonView from './TopicLessonView.tsx'
+import LessonPlayer from './LessonPlayer.tsx'
 
-// A folder's lessons: one visual lesson per topic in its topic table. Used by
-// both Learn screens.
+// A folder's lessons: one visual lesson per topic. Tapping a topic opens it
+// full screen in the lesson player. Used by both Learn screens.
 export default function FolderLessonView({ folderId }: { folderId: number }) {
   const data = useLiveQuery(
     async () => ({
       topics: await getTopicsForFolder(folderId),
       withLesson: new Set((await db.topicLessons.where('folderId').equals(folderId).toArray()).map((l) => l.topicId)),
+      questionCounts: (await db.flashcards.where('folderId').equals(folderId).toArray()).reduce(
+        (m, c) => m.set(c.topicId, (m.get(c.topicId) ?? 0) + 1),
+        new Map<number, number>(),
+      ),
     }),
     [folderId],
   )
-  const [open, setOpen] = useState<number | null>(null)
+  const [playing, setPlaying] = useState<number | null>(null)
+  const close = useCallback(() => setPlaying(null), [])
 
   if (!data) return null
-  const { topics, withLesson } = data
+  const { topics, withLesson, questionCounts } = data
 
   if (topics.length === 0) {
     return (
@@ -30,30 +35,32 @@ export default function FolderLessonView({ folderId }: { folderId: number }) {
 
   return (
     <>
-      <p className="hint-text tight">
-        {plural(topics.length, 'topic')} · {withLesson.size} with a lesson. Tap a topic to open its lesson.
+      <button className="primary block" onClick={() => setPlaying(topics[0].id)}>
+        Start lessons
+      </button>
+      <p className="hint-text tight spaced-text">
+        {plural(topics.length, 'lesson')}. Tap one to start there.
       </p>
-      <ul className="list topic-list">
+      <ul className="list topic-list spaced">
         {topics.map((t, i) => (
           <li key={t.id}>
-            <button className="row" onClick={() => setOpen(open === t.id ? null : t.id)} aria-expanded={open === t.id}>
+            <button className="row" onClick={() => setPlaying(t.id)}>
               <span className="topic-number">{i + 1}</span>
               <span className="row-text">
                 <span className="row-title wrap">{t.name}</span>
-                <span className="row-detail">{withLesson.has(t.id) ? 'Lesson ready' : 'No lesson yet'}</span>
+                <span className="row-detail">
+                  {withLesson.has(t.id) ? 'Visual lesson' : 'No visual lesson yet'} ·{' '}
+                  {plural(questionCounts.get(t.id) ?? 0, 'quiz question')}
+                </span>
               </span>
               <span className="chevron" aria-hidden="true">
-                {open === t.id ? '⌄' : '›'}
+                ›
               </span>
             </button>
-            {open === t.id && (
-              <div className="topic-open">
-                <TopicLessonView topicId={t.id} />
-              </div>
-            )}
           </li>
         ))}
       </ul>
+      {playing !== null && <LessonPlayer folderId={folderId} topicId={playing} onClose={close} />}
     </>
   )
 }

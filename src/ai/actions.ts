@@ -25,6 +25,13 @@ import { getAccessToken, setCredits } from '../auth.ts'
 
 export class GenerateError extends Error {}
 
+// Thrown when the user taps Cancel. Nothing from a cancelled request is saved.
+export class CancelledError extends GenerateError {
+  constructor() {
+    super('Cancelled.')
+  }
+}
+
 // Vercel accepts request bodies up to 4.5 MB.
 const MAX_BODY_BYTES = 4_000_000
 // Files are sent to buildTopicTable in batches of about this much text.
@@ -47,14 +54,37 @@ function setRunning(key: string, on: boolean) {
   listeners.forEach((l) => l())
 }
 
-async function exclusively<T>(key: string, work: () => Promise<T>): Promise<T> {
+// Each run can be cancelled with cancelRun(key). A run started inside another
+// (a lesson inside "Generate content") is cancelled with it.
+const controllers = new Map<string, AbortController>()
+
+async function exclusively<T>(
+  key: string,
+  work: (signal: AbortSignal) => Promise<T>,
+  parent?: AbortSignal,
+): Promise<T> {
   if (running.has(key)) throw new GenerateError('This is already being generated.')
+  const controller = new AbortController()
+  const relay = () => controller.abort()
+  parent?.addEventListener('abort', relay)
+  if (parent?.aborted) controller.abort()
+  controllers.set(key, controller)
   setRunning(key, true)
   try {
-    return await work()
+    return await work(controller.signal)
+  } catch (e) {
+    if (controller.signal.aborted) throw new CancelledError()
+    throw e
   } finally {
+    parent?.removeEventListener('abort', relay)
+    controllers.delete(key)
     setRunning(key, false)
   }
+}
+
+// "Cancel" on a running button.
+export function cancelRun(key: string): void {
+  controllers.get(key)?.abort()
 }
 
 export function useIsRunning(key: string): boolean {
@@ -98,7 +128,8 @@ export function useStatus(statusKey: string): string | null {
 
 // ---------- Talking to the server ----------
 
-async function callGenerate(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+async function callGenerate(payload: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
+  if (signal.aborted) throw new CancelledError()
   if (!navigator.onLine) throw new GenerateError('Needs internet. Connect and try again.')
 
   const body = JSON.stringify(payload)
@@ -115,14 +146,17 @@ async function callGenerate(payload: Record<string, unknown>): Promise<Record<st
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body,
+      signal,
     })
   } catch {
+    if (signal.aborted) throw new CancelledError()
     throw new GenerateError('Couldn’t reach the server. Check your connection and try again.')
   }
 
   const data = await response.json().catch(() => null)
   // The server reports the account's credit balance after each request.
   if (typeof data?.credits === 'number') setCredits(data.credits)
+  if (signal.aborted) throw new CancelledError() // cancelled while Claude was working: don't save
   if (response.ok && data) return data
   if (typeof data?.error === 'string') throw new GenerateError(data.error)
   if (response.status === 504) {
@@ -154,7 +188,10 @@ async function unreadFiles(folderId: number) {
 
 // Reads the folder's new files into its topic table and marks them as read.
 // Returns the ids of the topics it added and of the topics it updated.
-async function readIntoTopicTable(folderId: number): Promise<{ added: number[]; updated: number[] }> {
+async function readIntoTopicTable(
+  folderId: number,
+  signal: AbortSignal,
+): Promise<{ added: number[]; updated: number[] }> {
   const { folder, className, folderName } = await folderContext(folderId)
   const files = await unreadFiles(folderId)
   const added: number[] = []
@@ -182,7 +219,7 @@ async function readIntoTopicTable(folderId: number): Promise<{ added: number[]; 
       folderName,
       files: batch.map((f) => ({ name: f.name, text: f.extractedText })),
       existingTopics: existing.map(topicRow),
-    })
+    }, signal)
     const rows = Array.isArray(data.topics) ? data.topics : []
     await db.transaction('rw', db.topics, db.files, async () => {
       let order = Math.max(0, ...existing.map((t) => t.order))
@@ -222,7 +259,7 @@ async function readIntoTopicTable(folderId: number): Promise<{ added: number[]; 
 // Asks Claude for question rows: 5 for each topic in `fresh`
 // (generateFlashcards), 3 for each topic in `more` (addMoreFlashcards).
 // Every row becomes a flashcard under its topic. Returns how many were made.
-async function askForQuestions(folderId: number, fresh: Topic[], more: Topic[]): Promise<number> {
+async function askForQuestions(folderId: number, fresh: Topic[], more: Topic[], signal: AbortSignal): Promise<number> {
   const { folder, className, folderName } = await folderContext(folderId)
   const topics = await getTopicsForFolder(folderId)
   const cards = await db.flashcards.where('folderId').equals(folderId).toArray()
@@ -241,7 +278,7 @@ async function askForQuestions(folderId: number, fresh: Topic[], more: Topic[]):
         className,
         folderName,
         topics: chunk.map((t) => ({ ...topicRow(t), existingQuestions: questionsOf(t) })),
-      })
+      }, signal)
       const now = Date.now()
       const rows = (Array.isArray(data.rows) ? data.rows : [])
         .filter((r) => isText(r?.question) && isText(r?.correctAnswer) && Array.isArray(r?.wrongAnswers))
@@ -280,8 +317,8 @@ function readSteps(v: unknown): LessonStep[] {
 }
 
 // Makes (or remakes) the visual lesson for one topic.
-export async function generateTopicLesson(topicId: number): Promise<string> {
-  return exclusively(`topicLesson:${topicId}`, async () => {
+export async function generateTopicLesson(topicId: number, parent?: AbortSignal): Promise<string> {
+  return exclusively(`topicLesson:${topicId}`, async (signal) => {
     const topic = await db.topics.get(topicId)
     if (!topic) throw new GenerateError('This topic no longer exists.')
     const studyClass = await db.classes.get(topic.classId)
@@ -294,7 +331,7 @@ export async function generateTopicLesson(topicId: number): Promise<string> {
       className: studyClass?.name ?? '',
       topic: topicRow(topic),
       questions,
-    })
+    }, signal)
     const lesson = data.lesson as Record<string, unknown> | undefined
     const steps = readSteps(lesson?.steps)
     if (!lesson || !isText(lesson.explanation) || steps.length === 0) {
@@ -315,12 +352,12 @@ export async function generateTopicLesson(topicId: number): Promise<string> {
       })
     })
     return 'Lesson ready.'
-  })
+  }, parent)
 }
 
 // "Another practice question" at the end of a topic's lesson.
 export async function addPracticeQuestion(topicId: number): Promise<string> {
-  return exclusively(`practice:${topicId}`, async () => {
+  return exclusively(`practice:${topicId}`, async (signal) => {
     const { topic, lesson, className } = await lessonContext(topicId)
     const data = await callGenerate({
       action: 'generateAnotherQuestionInLesson',
@@ -328,7 +365,7 @@ export async function addPracticeQuestion(topicId: number): Promise<string> {
       topic: topicRow(topic),
       lessonText: lessonText(lesson),
       previous: lesson.practiceQuestions.map((q) => q.question),
-    })
+    }, signal)
     const q = data.practiceQuestion as PracticeQuestion | undefined
     if (!q || !isText(q.question) || !isText(q.answer)) throw new GenerateError('The question came back in the wrong format.')
     await db.topicLessons.update(lesson.id, { practiceQuestions: [...lesson.practiceQuestions, q] })
@@ -338,7 +375,7 @@ export async function addPracticeQuestion(topicId: number): Promise<string> {
 
 // "New example" in a topic's lesson.
 export async function addLessonExample(topicId: number): Promise<string> {
-  return exclusively(`example:${topicId}`, async () => {
+  return exclusively(`example:${topicId}`, async (signal) => {
     const { topic, lesson, className } = await lessonContext(topicId)
     const data = await callGenerate({
       action: 'generateNewExampleForLesson',
@@ -346,7 +383,7 @@ export async function addLessonExample(topicId: number): Promise<string> {
       topic: topicRow(topic),
       lessonText: lessonText(lesson),
       previous: lesson.examples.map((e) => e.title),
-    })
+    }, signal)
     const raw = data.example as Record<string, unknown> | undefined
     const steps = readSteps(raw?.steps)
     if (!raw || steps.length === 0) throw new GenerateError('The example came back in the wrong format.')
@@ -413,9 +450,9 @@ export function needsContent(state: FolderState): boolean {
 // "Generate more flashcards" (nothing new to make): 3 more per topic.
 // Returns a short message saying what happened.
 
-export async function generateForFolder(folderId: number): Promise<string> {
+export async function generateForFolder(folderId: number, parent?: AbortSignal): Promise<string> {
   const statusKey = `content:${folderId}`
-  return exclusively(statusKey, async () => {
+  return exclusively(statusKey, async (signal) => {
     try {
       const state = await getFolderState(folderId)
       if (!state.hasText) throw new GenerateError('Add content first.')
@@ -423,7 +460,7 @@ export async function generateForFolder(folderId: number): Promise<string> {
       // Nothing new: more flashcards from what's already there.
       if (!needsContent(state)) {
         setStatus(statusKey, 'Making more flashcards…')
-        const made = await askForQuestions(folderId, [], await getTopicsForFolder(folderId))
+        const made = await askForQuestions(folderId, [], await getTopicsForFolder(folderId), signal)
         return made === 0 ? 'No new flashcards were made. Try again.' : `Added ${plural(made, 'flashcard')}.`
       }
 
@@ -432,7 +469,7 @@ export async function generateForFolder(folderId: number): Promise<string> {
       let updated: number[] = []
       if (state.newFiles > 0) {
         setStatus(statusKey, `Reading ${plural(state.newFiles, 'new file')}…`)
-        ;({ added, updated } = await readIntoTopicTable(folderId))
+        ;({ added, updated } = await readIntoTopicTable(folderId, signal))
       }
       const topics = await getTopicsForFolder(folderId)
       if (topics.length === 0) throw new GenerateError('No study content was found in these files.')
@@ -443,7 +480,7 @@ export async function generateForFolder(folderId: number): Promise<string> {
       const fresh = topics.filter((t) => !hasQuestions(t))
       const more = topics.filter((t) => hasQuestions(t) && updated.includes(t.id))
       setStatus(statusKey, 'Making flashcards…')
-      const made = await askForQuestions(folderId, fresh, more)
+      const made = await askForQuestions(folderId, fresh, more, signal)
 
       // 3. Lessons.
       const withLesson = new Set(
@@ -454,8 +491,9 @@ export async function generateForFolder(folderId: number): Promise<string> {
       for (const [i, t] of needLesson.entries()) {
         setStatus(statusKey, `Making lessons (${i + 1} of ${needLesson.length})…`)
         try {
-          await generateTopicLesson(t.id)
+          await generateTopicLesson(t.id, signal)
         } catch (e) {
+          if (e instanceof CancelledError || signal.aborted) throw new CancelledError()
           if (e instanceof GenerateError && /internet|access code|reach the server|setup problem|credits|sign in|sign-in/i.test(e.message)) throw e
           failed.push(t.name)
         }
@@ -469,7 +507,7 @@ export async function generateForFolder(folderId: number): Promise<string> {
     } finally {
       setStatus(statusKey, null)
     }
-  })
+  }, parent)
 }
 
 // ---------- Several folders at once ----------
@@ -478,18 +516,28 @@ export async function generateForFolder(folderId: number): Promise<string> {
 export interface BulkResult {
   done: number
   failed: { folderName: string; message: string }[]
+  cancelled: boolean
 }
 
 export async function generateForFolders(
   folderIds: number[],
   onProgress: (finished: number) => void,
+  signal: AbortSignal,
 ): Promise<BulkResult> {
-  const result: BulkResult = { done: 0, failed: [] }
+  const result: BulkResult = { done: 0, failed: [], cancelled: false }
   for (const [i, folderId] of folderIds.entries()) {
+    if (signal.aborted) {
+      result.cancelled = true
+      break
+    }
     try {
-      await generateForFolder(folderId)
+      await generateForFolder(folderId, signal)
       result.done++
     } catch (e) {
+      if (e instanceof CancelledError || signal.aborted) {
+        result.cancelled = true
+        break
+      }
       const folder = await db.folders.get(folderId)
       result.failed.push({
         folderName: folder?.name ?? 'A folder',

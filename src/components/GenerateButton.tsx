@@ -2,7 +2,15 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db.ts'
-import { generateForFolder, getFolderState, needsContent, useIsGenerating, useStatus } from '../ai/actions.ts'
+import {
+  CancelledError,
+  cancelRun,
+  generateForFolder,
+  getFolderState,
+  needsContent,
+  useIsGenerating,
+  useStatus,
+} from '../ai/actions.ts'
 import { useOnline } from '../useOnline.ts'
 
 interface Props {
@@ -55,7 +63,8 @@ export default function GenerateButton({ folderId, small = false, linkWhenEmpty 
     try {
       setResult({ text: await generateForFolder(folderId), error: false })
     } catch (e) {
-      setResult({ text: e instanceof Error ? e.message : 'Something went wrong. Try again.', error: true })
+      if (e instanceof CancelledError) setResult({ text: 'Cancelled.', error: false })
+      else setResult({ text: e instanceof Error ? e.message : 'Something went wrong. Try again.', error: true })
     }
   }
 
@@ -66,7 +75,14 @@ export default function GenerateButton({ folderId, small = false, linkWhenEmpty 
         {generating ? (progress ?? 'Generating…') : label}
       </button>
       {blocked && !generating && <p className="generate-note">{blocked}</p>}
-      {generating && <p className="generate-note">This can take a few minutes. You can keep using the app.</p>}
+      {generating && (
+        <>
+          <button type="button" className="cancel-button" onClick={() => cancelRun(`content:${folderId}`)}>
+            Cancel
+          </button>
+          <p className="generate-note">This can take a few minutes. You can keep using the app.</p>
+        </>
+      )}
       {result && !generating && (
         <p className={`generate-note ${result.error ? 'error-text' : 'success-text'}`} role="status">
           {result.text}

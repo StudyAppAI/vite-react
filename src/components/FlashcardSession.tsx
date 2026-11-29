@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { db, saveReviewResult, type Flashcard } from '../db.ts'
-import ComingSoonButton from './ComingSoonButton.tsx'
-import LessonPopup from './LessonPopup.tsx'
+import LessonPlayer from './LessonPlayer.tsx'
 
 interface Props {
   folderIds: number[]
@@ -25,18 +24,25 @@ function shuffle<T>(items: T[]): T[] {
 
 const prepare = (cards: Card[]) => shuffle(cards).map((c) => ({ ...c, choices: shuffle(c.choices) }))
 
+// How far a card must be dragged sideways to send it away.
+const SWIPE_DISTANCE = 90
+// How long the card takes to fly off the screen.
+const FLY_MS = 260
+
 // The one flashcard session. Both /classes/:classId/flashcards/session and
-// /flashcards/session show this, reading cards straight from the flashcards
-// table. Each card is one question row from a topic: Topic, Question and
-// four multiple-choice answers.
+// /flashcards/session show this. Cards sit in a stack: answer the top card,
+// then swipe it away (or tap Next card) and the next one comes up.
 export default function FlashcardSession({ folderIds, onDone }: Props) {
   const [cards, setCards] = useState<Card[] | null>(null)
   const [index, setIndex] = useState(0)
   const [picked, setPicked] = useState<string | null>(null)
   const [results, setResults] = useState<Map<number, boolean>>(new Map())
   const [finished, setFinished] = useState(false)
-  const [lessonTopic, setLessonTopic] = useState<number | null>(null)
-  const closeLesson = useCallback(() => setLessonTopic(null), [])
+  const [lesson, setLesson] = useState<{ folderId: number; topicId: number } | null>(null)
+  const [drag, setDrag] = useState(0) // sideways distance while dragging
+  const [leaving, setLeaving] = useState<-1 | 1 | null>(null) // card flying off left or right
+  const dragStart = useRef<{ x: number; y: number; id: number } | null>(null)
+  const closeLesson = useCallback(() => setLesson(null), [])
 
   const folderKey = folderIds.join(',')
 
@@ -58,6 +64,36 @@ export default function FlashcardSession({ folderIds, onDone }: Props) {
     }
   }, [folderKey])
 
+  const card = cards?.[index]
+  const answered = picked !== null
+
+  // Sends the top card off the screen, then shows the next one.
+  const sendAway = useCallback(
+    (direction: -1 | 1) => {
+      if (!cards || leaving !== null) return
+      setLeaving(direction)
+      setTimeout(() => {
+        setLeaving(null)
+        setDrag(0)
+        setPicked(null)
+        if (index + 1 >= cards.length) setFinished(true)
+        else setIndex(index + 1)
+      }, FLY_MS)
+    },
+    [cards, index, leaving],
+  )
+
+  // Arrow keys on a computer.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (lesson || !answered) return
+      if (e.key === 'ArrowRight') sendAway(1)
+      if (e.key === 'ArrowLeft') sendAway(-1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [answered, lesson, sendAway])
+
   const start = (deck: Card[]) => {
     setCards(prepare(deck))
     setIndex(0)
@@ -72,7 +108,7 @@ export default function FlashcardSession({ folderIds, onDone }: Props) {
     return (
       <div className="empty-state">
         <p className="empty-title">No flashcards yet</p>
-        <p className="row-detail">The folders you picked don’t have any flashcards.</p>
+        <p className="row-detail">The decks you picked don’t have any flashcards.</p>
         <button className="secondary block spaced" onClick={onDone}>
           Done
         </button>
@@ -80,7 +116,9 @@ export default function FlashcardSession({ folderIds, onDone }: Props) {
     )
   }
 
-  if (finished) {
+  const lessonPlayer = lesson && <LessonPlayer folderId={lesson.folderId} topicId={lesson.topicId} onClose={closeLesson} />
+
+  if (finished || !card) {
     const missed = cards.filter((c) => results.get(c.id) === false)
     const correct = cards.length - missed.length
     return (
@@ -102,7 +140,10 @@ export default function FlashcardSession({ folderIds, onDone }: Props) {
                   {c.topicName && <p className="missed-topic">Topic: {c.topicName}</p>}
                   <p className="missed-front">{c.question}</p>
                   <p className="missed-back">Answer: {c.correctAnswer}</p>
-                  <button className="text-action left" onClick={() => setLessonTopic(c.topicId)}>
+                  <button
+                    className="text-action left"
+                    onClick={() => setLesson({ folderId: c.folderId, topicId: c.topicId })}
+                  >
                     See Lesson For This Question
                   </button>
                 </li>
@@ -119,14 +160,13 @@ export default function FlashcardSession({ folderIds, onDone }: Props) {
         >
           Done
         </button>
-        {lessonTopic !== null && <LessonPopup topicId={lessonTopic} onClose={closeLesson} />}
+        {lessonPlayer}
       </div>
     )
   }
 
-  const card = cards[index]
-  const answered = picked !== null
   const wasRight = picked === card.correctAnswer
+  const behind = cards[index + 1]
 
   const choose = async (choice: string) => {
     if (answered) return
@@ -136,14 +176,31 @@ export default function FlashcardSession({ folderIds, onDone }: Props) {
     await saveReviewResult(card.id, correct)
   }
 
-  const next = () => {
-    if (index + 1 >= cards.length) {
-      setFinished(true)
-    } else {
-      setIndex(index + 1)
-      setPicked(null)
+  // Dragging the card sideways once it has been answered.
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (!answered || leaving !== null) return
+    dragStart.current = { x: e.clientX, y: e.clientY, id: e.pointerId }
+  }
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const s = dragStart.current
+    if (!s || s.id !== e.pointerId) return
+    const dx = e.clientX - s.x
+    if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(e.clientY - s.y)) {
+      e.currentTarget.setPointerCapture(e.pointerId)
+      setDrag(dx)
     }
   }
+  const onPointerUp = () => {
+    if (!dragStart.current) return
+    dragStart.current = null
+    if (Math.abs(drag) > SWIPE_DISTANCE) sendAway(drag > 0 ? 1 : -1)
+    else setDrag(0)
+  }
+
+  const transform =
+    leaving !== null
+      ? `translateX(${leaving * 130}vw) rotate(${leaving * 18}deg)`
+      : `translateX(${drag}px) rotate(${drag / 22}deg)`
 
   return (
     <div className="session">
@@ -156,51 +213,66 @@ export default function FlashcardSession({ folderIds, onDone }: Props) {
         </span>
       </div>
 
-      <div className="mc-card">
-        {card.topicName && (
-          <p className="mc-topic">
-            <span>Topic:</span> {card.topicName}
-          </p>
+      <div className="card-stack">
+        {behind && (
+          <div className="flash-card behind" aria-hidden="true">
+            {behind.topicName && <p className="mc-topic">Topic: {behind.topicName}</p>}
+            <p className="mc-question">{behind.question}</p>
+          </div>
         )}
-        <p className="mc-question">
-          <span>Question:</span> {card.question}
-        </p>
-        <div className="mc-choices" role="group" aria-label="Answers">
-          {card.choices.map((choice, i) => {
-            const state = !answered
-              ? ''
-              : choice === card.correctAnswer
-                ? 'right'
-                : choice === picked
-                  ? 'wrong'
-                  : 'dim'
-            return (
-              <button key={i} className={`mc-choice ${state}`} disabled={answered} onClick={() => choose(choice)}>
-                <span className="mc-letter">{String.fromCharCode(65 + i)}</span>
-                <span>{choice}</span>
-              </button>
-            )
-          })}
+        <div
+          key={card.id}
+          className={`flash-card top ${drag === 0 && leaving === null ? 'settle' : ''} ${leaving !== null ? 'leaving' : ''}`}
+          style={{ transform }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+        >
+          {card.topicName && (
+            <p className="mc-topic">
+              <span>Topic:</span> {card.topicName}
+            </p>
+          )}
+          <p className="mc-question">
+            <span>Question:</span> {card.question}
+          </p>
+          <div className="mc-choices" role="group" aria-label="Answers">
+            {card.choices.map((choice, i) => {
+              const state = !answered
+                ? ''
+                : choice === card.correctAnswer
+                  ? 'right'
+                  : choice === picked
+                    ? 'wrong'
+                    : 'dim'
+              return (
+                <button key={i} className={`mc-choice ${state}`} disabled={answered} onClick={() => choose(choice)}>
+                  <span className="mc-letter">{String.fromCharCode(65 + i)}</span>
+                  <span>{choice}</span>
+                </button>
+              )
+            })}
+          </div>
+          {answered && (
+            <p className={`mc-result ${wasRight ? 'right' : 'wrong'}`} role="status">
+              {wasRight ? 'Correct!' : `Not quite. The answer is: ${card.correctAnswer}`}
+            </p>
+          )}
+          {answered && <p className="swipe-hint">Swipe the card to continue</p>}
         </div>
-        {answered && (
-          <p className={`mc-result ${wasRight ? 'right' : 'wrong'}`} role="status">
-            {wasRight ? 'Correct!' : `Not quite. The answer is: ${card.correctAnswer}`}
-          </p>
-        )}
       </div>
 
-      <button className="secondary block" onClick={() => setLessonTopic(card.topicId)}>
-        See Lesson For This Question
-      </button>
-
-      {answered && !wasRight && <ComingSoonButton label="Explain this answer" className="block" />}
       {answered && (
-        <button className="primary block" onClick={next}>
+        <button className="primary block" onClick={() => sendAway(-1)}>
           {index + 1 >= cards.length ? 'See my score' : 'Next card'}
         </button>
       )}
+      <button className="secondary block" onClick={() => setLesson({ folderId: card.folderId, topicId: card.topicId })}>
+        See Lesson For This Question
+      </button>
 
-      {lessonTopic !== null && <LessonPopup topicId={lessonTopic} onClose={closeLesson} />}
+      {lessonPlayer}
     </div>
   )
 }
