@@ -53,17 +53,32 @@ export interface StoredFile {
   extractedText: string | null // null while the text is still being read
   extractionError: string | null
   partCount: number | null // pages in a PDF, slides in a PowerPoint, paragraphs in Word
+  inTopicTable: boolean // true once its text has been read into the folder's topic table
   createdAt: number
 }
 
+// One row of a folder's topic table, made by Claude from the folder's files.
+export interface Topic {
+  id: number
+  classId: number
+  folderId: number
+  name: string
+  sourceFiles: string // file names (and pages or slides) the topic comes from
+  courseContent: string // what the course material says about the topic
+  explanation: string // a new, clear explanation for a learner; paragraphs split by blank lines
+  order: number
+  createdAt: number
+}
+
+// A multiple-choice flashcard: one question row under a topic.
 export interface Flashcard {
   id: number
   classId: number
   folderId: number
-  front: string
-  back: string
-  concept: string
-  explanation: string | null
+  topicId: number
+  question: string
+  correctAnswer: string
+  wrongAnswers: string[] // three
   createdAt: number
 }
 
@@ -74,21 +89,53 @@ export interface ReviewResult {
   answeredAt: number
 }
 
-export interface LessonSection {
-  heading: string
-  paragraphs: string[]
+// A picture in a lesson step. The app draws one of three kinds.
+export type Visual =
+  | {
+      kind: 'diagram' // labelled boxes, top to bottom, joined by arrows
+      caption: string
+      boxes: { id: string; label: string; highlight: boolean }[]
+      arrows: { from: string; to: string; label: string }[]
+    }
+  | {
+      kind: 'table' // rows and columns, some cells highlighted
+      caption: string
+      columns: string[]
+      rows: string[][]
+      highlightCells: { row: number; column: number }[]
+    }
+  | {
+      kind: 'lines' // lines of math, code or text, one highlighted
+      caption: string
+      lines: string[]
+      highlightLine: number
+    }
+
+export interface LessonStep {
+  visual: Visual | null
+  explanation: string
 }
 
-export interface LessonContent {
+export interface PracticeQuestion {
+  question: string
+  answer: string // worked answer, step by step
+}
+
+export interface LessonExample {
   title: string
-  sections: LessonSection[]
+  steps: LessonStep[]
 }
 
-export interface Lesson {
+// The visual lesson for one topic.
+export interface TopicLesson {
   id: number
   classId: number
   folderId: number
-  content: LessonContent
+  topicId: number
+  explanation: string // short paragraph
+  steps: LessonStep[]
+  practiceQuestions: PracticeQuestion[]
+  examples: LessonExample[] // added with "New example"
   createdAt: number
 }
 
@@ -98,7 +145,8 @@ export const db = new Dexie('StudyAppDB') as Dexie & {
   files: EntityTable<StoredFile, 'id'>
   flashcards: EntityTable<Flashcard, 'id'>
   reviewResults: EntityTable<ReviewResult, 'id'>
-  lessons: EntityTable<Lesson, 'id'>
+  topics: EntityTable<Topic, 'id'>
+  topicLessons: EntityTable<TopicLesson, 'id'>
   sections: EntityTable<ClassSection, 'id'>
   studySets: EntityTable<StudySet, 'id'>
 }
@@ -221,6 +269,24 @@ db.version(7)
     }
   })
 
+// Version 8: topic tables, multiple-choice flashcards linked to topics, and
+// one visual lesson per topic. The old front/back flashcards and the old
+// folder lessons can't be shown in the new format, so they are removed.
+db.version(8)
+  .stores({
+    lessons: null,
+    flashcards: '++id, classId, folderId, topicId',
+    topics: '++id, classId, folderId',
+    topicLessons: '++id, classId, folderId, &topicId',
+  })
+  .upgrade(async (tx) => {
+    await tx.table('flashcards').clear()
+    await tx.table('reviewResults').clear()
+    await tx.table('files').toCollection().modify((f) => {
+      f.inTopicTable = false
+    })
+  })
+
 // ---------- Ordering ----------
 
 // Swaps a row's order with its neighbour in the given list (already sorted
@@ -320,7 +386,7 @@ export async function renameClass(classId: number, name: string): Promise<void> 
 export async function deleteClass(classId: number): Promise<void> {
   await db.transaction(
     'rw',
-    [db.classes, db.folders, db.files, db.flashcards, db.reviewResults, db.lessons, db.studySets],
+    [db.classes, db.folders, db.files, db.flashcards, db.reviewResults, db.topics, db.topicLessons, db.studySets],
     async () => {
       const folderIds = (await db.folders.where('classId').equals(classId).primaryKeys()) as number[]
       await removeFoldersFromSets(folderIds)
@@ -330,7 +396,8 @@ export async function deleteClass(classId: number): Promise<void> {
         .primaryKeys()) as number[]
       await db.reviewResults.where('flashcardId').anyOf(cardIds).delete()
       await db.flashcards.where('classId').equals(classId).delete()
-      await db.lessons.where('classId').equals(classId).delete()
+      await db.topicLessons.where('classId').equals(classId).delete()
+      await db.topics.where('classId').equals(classId).delete()
       await db.files.where('classId').equals(classId).delete()
       await db.folders.where('classId').equals(classId).delete()
       await db.classes.delete(classId)
@@ -388,7 +455,7 @@ export async function renameFolder(folderId: number, name: string): Promise<void
 export async function deleteFolder(folderId: number): Promise<void> {
   await db.transaction(
     'rw',
-    [db.folders, db.files, db.flashcards, db.reviewResults, db.lessons, db.studySets],
+    [db.folders, db.files, db.flashcards, db.reviewResults, db.topics, db.topicLessons, db.studySets],
     async () => {
       await removeFoldersFromSets([folderId])
       const cardIds = (await db.flashcards
@@ -397,7 +464,8 @@ export async function deleteFolder(folderId: number): Promise<void> {
         .primaryKeys()) as number[]
       await db.reviewResults.where('flashcardId').anyOf(cardIds).delete()
       await db.flashcards.where('folderId').equals(folderId).delete()
-      await db.lessons.where('folderId').equals(folderId).delete()
+      await db.topicLessons.where('folderId').equals(folderId).delete()
+      await db.topics.where('folderId').equals(folderId).delete()
       await db.files.where('folderId').equals(folderId).delete()
       await db.folders.delete(folderId)
     },
@@ -419,6 +487,7 @@ function uploadedItem(classId: number, folderId: number | null, file: File) {
     extractedText: null,
     extractionError: null,
     partCount: null,
+    inTopicTable: false,
     createdAt: Date.now(),
   }
 }
@@ -435,6 +504,7 @@ function pastedItem(classId: number, folderId: number | null, name: string, text
     extractedText: text,
     extractionError: null,
     partCount: null,
+    inTopicTable: false,
     createdAt: Date.now(),
   }
 }
@@ -511,5 +581,24 @@ async function removeFoldersFromSets(folderIds: number[]) {
   const gone = new Set(folderIds)
   await db.studySets.toCollection().modify((set) => {
     set.folderIds = set.folderIds.filter((id) => !gone.has(id))
+  })
+}
+
+// ---------- Topic tables ----------
+
+export async function getTopicsForFolder(folderId: number): Promise<Topic[]> {
+  return (await db.topics.where('folderId').equals(folderId).toArray()).sort((a, b) => a.order - b.order)
+}
+
+// "Rebuild topics from all files": empties the folder's topic table, with the
+// flashcards and lessons made from it, and marks every file as unread.
+export async function clearTopicTable(folderId: number): Promise<void> {
+  await db.transaction('rw', [db.topics, db.topicLessons, db.flashcards, db.reviewResults, db.files], async () => {
+    const cardIds = (await db.flashcards.where('folderId').equals(folderId).primaryKeys()) as number[]
+    await db.reviewResults.where('flashcardId').anyOf(cardIds).delete()
+    await db.flashcards.where('folderId').equals(folderId).delete()
+    await db.topicLessons.where('folderId').equals(folderId).delete()
+    await db.topics.where('folderId').equals(folderId).delete()
+    await db.files.where('folderId').equals(folderId).modify({ inTopicTable: false })
   })
 }

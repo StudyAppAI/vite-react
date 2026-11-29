@@ -1,102 +1,285 @@
 // POST /api/generate
 // Headers: Authorization: Bearer <token from /api/login>
-// Body:    { action, className, folderName, text, existingFronts? }
+// Body:    { action, ...content for that action }
 //
 // Checks the token, picks the prompt for the action from prompts.ts, asks
 // Claude for JSON in a fixed shape, checks that JSON, and returns it.
 
 import Anthropic from '@anthropic-ai/sdk'
 import { ConfigError, json, verifyToken } from './_lib/auth.js'
-import { prompts, type ActionName, type PromptInput } from './prompts.js'
+import {
+  prompts,
+  type ActionName,
+  type BuildTopicTableInput,
+  type FlashcardInput,
+  type LessonExtraInput,
+  type LessonInput,
+  type TopicRow,
+} from './prompts.js'
 
 // Claude Haiku 5.5. It has no server-side fallback model, so a declined
 // request is reported to the user as declined.
 const MODEL = 'claude-haiku-5-5'
 
-// ---------- JSON shapes Claude must return ----------
-
-const flashcardsSchema = {
-  type: 'object',
-  properties: {
-    cards: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          front: { type: 'string' },
-          back: { type: 'string' },
-          concept: { type: 'string' },
-        },
-        required: ['front', 'back', 'concept'],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['cards'],
-  additionalProperties: false,
-}
-
-const lessonSchema = {
-  type: 'object',
-  properties: {
-    title: { type: 'string' },
-    sections: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          heading: { type: 'string' },
-          paragraphs: { type: 'array', items: { type: 'string' } },
-        },
-        required: ['heading', 'paragraphs'],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['title', 'sections'],
-  additionalProperties: false,
-}
-
-const schemas: Record<ActionName, Record<string, unknown>> = {
-  generateFlashcards: flashcardsSchema,
-  addMoreFlashcards: flashcardsSchema,
-  generateLesson: lessonSchema,
-}
-
-// ---------- Checking Claude's JSON ----------
-
 class BadOutput extends Error {}
+class BadInput extends Error {}
+
+// ---------- Small helpers ----------
 
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0
+const text = (v: unknown, fallback = '') => (isText(v) ? v.trim() : fallback)
+const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v)
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+const key = (s: string) => s.trim().toLowerCase()
 
-function checkCards(data: unknown) {
-  const cards = (data as { cards?: unknown })?.cards
-  if (!Array.isArray(cards)) throw new BadOutput('no cards list')
-  const clean = cards
-    .filter((c) => isText(c?.front) && isText(c?.back))
-    .map((c) => ({
-      front: String(c.front).trim(),
-      back: String(c.back).trim(),
-      concept: isText(c.concept) ? String(c.concept).trim() : '',
-    }))
-  if (clean.length === 0) throw new BadOutput('no usable cards')
-  return { cards: clean }
+function readTopic(v: unknown): TopicRow | null {
+  const t = v as Record<string, unknown>
+  if (!isText(t?.topic)) return null
+  return { topic: t.topic.trim(), courseContent: text(t.courseContent), explanation: text(t.explanation) }
 }
 
-function checkLesson(data: unknown) {
-  const lesson = data as { title?: unknown; sections?: unknown }
-  if (!isText(lesson?.title) || !Array.isArray(lesson.sections)) {
-    throw new BadOutput('lesson is missing its title or sections')
+// ---------- JSON shapes Claude must return ----------
+
+const str = { type: 'string' }
+const strList = { type: 'array', items: str }
+const obj = (properties: Record<string, unknown>) => ({
+  type: 'object',
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+})
+
+const visualSchema = obj({
+  kind: { type: 'string', enum: ['diagram', 'table', 'lines'] },
+  caption: str,
+  boxes: { type: 'array', items: obj({ id: str, label: str, highlight: { type: 'boolean' } }) },
+  arrows: { type: 'array', items: obj({ from: str, to: str, label: str }) },
+  columns: strList,
+  rows: { type: 'array', items: strList },
+  highlightCells: { type: 'array', items: obj({ row: { type: 'integer' }, column: { type: 'integer' } }) },
+  lines: strList,
+  highlightLine: { type: 'integer' },
+})
+const stepsSchema = { type: 'array', items: obj({ visual: visualSchema, explanation: str }) }
+const questionRowsSchema = obj({
+  rows: { type: 'array', items: obj({ topic: str, question: str, correctAnswer: str, wrongAnswers: strList }) },
+})
+
+// ---------- Checking visuals ----------
+
+// Returns a visual the app can draw, or null if it can't be used.
+function cleanVisual(v: unknown) {
+  const raw = v as Record<string, unknown>
+  const caption = text(raw?.caption)
+  if (raw?.kind === 'diagram') {
+    const boxes = list(raw.boxes)
+      .map((b) => b as Record<string, unknown>)
+      .filter((b) => isText(b?.id) && isText(b?.label))
+      .slice(0, 12)
+      .map((b) => ({ id: String(b.id), label: String(b.label).trim(), highlight: b.highlight === true }))
+    const ids = new Set(boxes.map((b) => b.id))
+    const arrows = list(raw.arrows)
+      .map((a) => a as Record<string, unknown>)
+      .filter((a) => ids.has(String(a?.from)) && ids.has(String(a?.to)))
+      .map((a) => ({ from: String(a.from), to: String(a.to), label: text(a.label) }))
+    return boxes.length ? { kind: 'diagram' as const, caption, boxes, arrows } : null
   }
-  const sections = lesson.sections
-    .filter((s) => isText(s?.heading) && Array.isArray(s?.paragraphs))
-    .map((s) => ({
-      heading: String(s.heading).trim(),
-      paragraphs: (s.paragraphs as unknown[]).filter(isText).map((p) => p.trim()),
-    }))
-    .filter((s) => s.paragraphs.length > 0)
-  if (sections.length === 0) throw new BadOutput('lesson has no usable sections')
-  return { lesson: { title: lesson.title.trim(), sections } }
+  if (raw?.kind === 'table') {
+    const columns = list(raw.columns).map((c) => text(c)).slice(0, 8)
+    if (columns.length === 0) return null
+    const rows = list(raw.rows)
+      .slice(0, 15)
+      .map((r) => columns.map((_, i) => text(list(r)[i])))
+    const highlightCells = list(raw.highlightCells)
+      .map((c) => c as Record<string, unknown>)
+      .filter(
+        (c) =>
+          isInt(c?.row) && isInt(c?.column) && c.row >= 0 && c.row < rows.length && c.column >= 0 && c.column < columns.length,
+      )
+      .map((c) => ({ row: c.row as number, column: c.column as number }))
+    return { kind: 'table' as const, caption, columns, rows, highlightCells }
+  }
+  if (raw?.kind === 'lines') {
+    const lines = list(raw.lines)
+      .map((l) => (typeof l === 'string' ? l : ''))
+      .slice(0, 20)
+    if (!lines.some(isText)) return null
+    const highlightLine = isInt(raw.highlightLine) && raw.highlightLine < lines.length ? raw.highlightLine : -1
+    return { kind: 'lines' as const, caption, lines, highlightLine }
+  }
+  return null
+}
+
+function cleanSteps(v: unknown) {
+  const steps = list(v)
+    .map((s) => s as Record<string, unknown>)
+    .filter((s) => isText(s?.explanation))
+    .map((s) => ({ visual: cleanVisual(s.visual), explanation: String(s.explanation).trim() }))
+  if (steps.length === 0) throw new BadOutput('no usable steps')
+  return steps
+}
+
+// ---------- Checking question rows ----------
+
+// Keeps rows for known topics with a question, a right answer and three
+// different wrong answers; at most `perTopic` per topic; no repeats.
+function cleanRows(data: unknown, input: FlashcardInput, perTopic: number) {
+  const topics = new Map(input.topics.map((t) => [key(t.topic), t]))
+  const seen = new Set(input.topics.flatMap((t) => t.existingQuestions.map(key)))
+  const counts = new Map<string, number>()
+  const rows = []
+  for (const r of list((data as { rows?: unknown })?.rows)) {
+    const row = r as Record<string, unknown>
+    if (!isText(row?.topic) || !isText(row?.question) || !isText(row?.correctAnswer)) continue
+    const topic = topics.get(key(row.topic))
+    if (!topic) continue
+    const correct = row.correctAnswer.trim()
+    const wrong = [...new Set(list(row.wrongAnswers).filter(isText).map((w) => w.trim()))]
+      .filter((w) => key(w) !== key(correct))
+      .slice(0, 3)
+    if (wrong.length < 3 || seen.has(key(row.question))) continue
+    const n = counts.get(topic.topic) ?? 0
+    if (n >= perTopic) continue
+    counts.set(topic.topic, n + 1)
+    seen.add(key(row.question))
+    rows.push({ topic: topic.topic, question: row.question.trim(), correctAnswer: correct, wrongAnswers: wrong })
+  }
+  if (rows.length === 0) throw new BadOutput('no usable question rows')
+  return { rows }
+}
+
+// ---------- The actions ----------
+
+interface ActionSpec<Input> {
+  read: (body: Record<string, unknown>) => Input
+  schema: Record<string, unknown>
+  check: (data: unknown, input: Input) => unknown
+  maxTokens: number
+}
+
+function readFlashcardInput(body: Record<string, unknown>): FlashcardInput {
+  const topics = list(body.topics).flatMap((t) => {
+    const row = readTopic(t)
+    if (!row) return []
+    return [{ ...row, existingQuestions: list((t as Record<string, unknown>).existingQuestions).filter(isText) }]
+  })
+  if (topics.length === 0) throw new BadInput('This folder’s topic table is empty.')
+  return { className: text(body.className, 'Untitled class'), folderName: text(body.folderName, 'Untitled folder'), topics }
+}
+
+function readLessonExtra(body: Record<string, unknown>): LessonExtraInput {
+  const topic = readTopic(body.topic)
+  if (!topic) throw new BadInput('The topic is missing.')
+  return {
+    className: text(body.className, 'Untitled class'),
+    topic,
+    lessonText: text(body.lessonText),
+    previous: list(body.previous).filter(isText),
+  }
+}
+
+const buildTopicTable: ActionSpec<BuildTopicTableInput> = {
+  read: (body) => {
+    const files = list(body.files)
+      .map((f) => f as Record<string, unknown>)
+      .filter((f) => isText(f?.name) && isText(f?.text))
+      .map((f) => ({ name: String(f.name), text: String(f.text) }))
+    if (files.length === 0) throw new BadInput('This folder has no text to read.')
+    return {
+      className: text(body.className, 'Untitled class'),
+      folderName: text(body.folderName, 'Untitled folder'),
+      files,
+      existingTopics: list(body.existingTopics).flatMap((t) => readTopic(t) ?? []),
+    }
+  },
+  schema: obj({
+    topics: { type: 'array', items: obj({ topic: str, sourceFiles: str, courseContent: str, explanation: str }) },
+  }),
+  check: (data) => {
+    const seen = new Set<string>()
+    const topics = []
+    for (const t of list((data as { topics?: unknown })?.topics)) {
+      const row = t as Record<string, unknown>
+      if (!isText(row?.topic) || !isText(row?.courseContent) || !isText(row?.explanation)) continue
+      if (seen.has(key(row.topic))) continue
+      seen.add(key(row.topic))
+      topics.push({
+        topic: row.topic.trim(),
+        sourceFiles: text(row.sourceFiles),
+        courseContent: row.courseContent.trim(),
+        explanation: row.explanation.trim(),
+      })
+    }
+    if (topics.length === 0) throw new BadOutput('no usable topics')
+    return { topics }
+  },
+  maxTokens: 64000,
+}
+
+const generateLesson: ActionSpec<LessonInput> = {
+  read: (body) => {
+    const topic = readTopic(body.topic)
+    if (!topic) throw new BadInput('The topic is missing.')
+    const questions = list(body.questions)
+      .map((q) => q as Record<string, unknown>)
+      .filter((q) => isText(q?.question))
+      .map((q) => ({ question: String(q.question), correctAnswer: text(q.correctAnswer) }))
+    return { className: text(body.className, 'Untitled class'), topic, questions }
+  },
+  schema: obj({ explanation: str, steps: stepsSchema, practiceQuestion: obj({ question: str, answer: str }) }),
+  check: (data) => {
+    const d = data as Record<string, unknown>
+    const practice = d?.practiceQuestion as Record<string, unknown>
+    if (!isText(d?.explanation)) throw new BadOutput('lesson has no explanation')
+    return {
+      lesson: {
+        explanation: d.explanation.trim(),
+        steps: cleanSteps(d.steps),
+        practiceQuestion:
+          isText(practice?.question) && isText(practice?.answer)
+            ? { question: practice.question.trim(), answer: practice.answer.trim() }
+            : null,
+      },
+    }
+  },
+  maxTokens: 32000,
+}
+
+// Each action's spec takes exactly the input its prompt in prompts.ts takes.
+const actions: { [A in ActionName]: ActionSpec<Parameters<(typeof prompts)[A]['user']>[0]> } = {
+  buildTopicTable,
+  generateFlashcards: {
+    read: readFlashcardInput,
+    schema: questionRowsSchema,
+    check: (data, input: FlashcardInput) => cleanRows(data, input, 5),
+    maxTokens: 64000,
+  },
+  addMoreFlashcards: {
+    read: readFlashcardInput,
+    schema: questionRowsSchema,
+    check: (data, input: FlashcardInput) => cleanRows(data, input, 3),
+    maxTokens: 64000,
+  },
+  generateLesson,
+  generateAnotherQuestionInLesson: {
+    read: readLessonExtra,
+    schema: obj({ question: str, answer: str }),
+    check: (data) => {
+      const d = data as Record<string, unknown>
+      if (!isText(d?.question) || !isText(d?.answer)) throw new BadOutput('no question and answer')
+      return { practiceQuestion: { question: d.question.trim(), answer: d.answer.trim() } }
+    },
+    maxTokens: 16000,
+  },
+  generateNewExampleForLesson: {
+    read: readLessonExtra,
+    schema: obj({ title: str, steps: stepsSchema }),
+    check: (data) => {
+      const d = data as Record<string, unknown>
+      return { example: { title: text(d?.title, 'New example'), steps: cleanSteps(d?.steps) } }
+    },
+    maxTokens: 32000,
+  },
 }
 
 // ---------- Handler ----------
@@ -122,26 +305,19 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const action = body.action as ActionName
-    if (!(action in prompts)) return json({ error: 'Unknown action.' }, 400)
-
-    if (!isText(body.text)) return json({ error: 'This folder has no text to send.' }, 400)
-    const input: PromptInput = {
-      className: isText(body.className) ? body.className : 'Untitled class',
-      folderName: isText(body.folderName) ? body.folderName : 'Untitled folder',
-      text: body.text,
-      existingFronts: Array.isArray(body.existingFronts) ? body.existingFronts.filter(isText) : [],
-    }
-    const system = prompts[action].system
-    const userMessage = prompts[action].user(input)
+    if (!(action in actions)) return json({ error: 'Unknown action.' }, 400)
+    const spec = actions[action] as unknown as ActionSpec<unknown>
+    const prompt = prompts[action] as unknown as { system: string; user: (input: unknown) => string }
+    const input = spec.read(body)
 
     const client = new Anthropic() // reads ANTHROPIC_API_KEY
     const message = await client.messages
       .stream({
         model: MODEL,
-        max_tokens: 32000,
-        system,
-        messages: [{ role: 'user', content: userMessage }],
-        output_config: { format: { type: 'json_schema', schema: schemas[action] } },
+        max_tokens: spec.maxTokens,
+        system: prompt.system,
+        messages: [{ role: 'user', content: prompt.user(input) }],
+        output_config: { format: { type: 'json_schema', schema: spec.schema } },
       })
       .finalMessage()
 
@@ -152,19 +328,20 @@ export async function POST(request: Request): Promise<Response> {
       return json({ error: 'The answer was too long to finish. Try a folder with less content.' }, 502)
     }
 
-    const text = message.content
+    const output = message.content
       .filter((block) => block.type === 'text')
       .map((block) => block.text)
       .join('')
 
     let data: unknown
     try {
-      data = JSON.parse(text)
+      data = JSON.parse(output)
     } catch {
       throw new BadOutput('response was not JSON')
     }
-    return json(action === 'generateLesson' ? checkLesson(data) : checkCards(data))
+    return json(spec.check(data, input))
   } catch (e) {
+    if (e instanceof BadInput) return json({ error: e.message }, 400)
     if (e instanceof ConfigError) return json({ error: `Server setup problem: ${e.message}` }, 500)
     if (e instanceof BadOutput) {
       return json({ error: `Claude’s answer wasn’t in the expected format (${e.message}). Try again.` }, 502)

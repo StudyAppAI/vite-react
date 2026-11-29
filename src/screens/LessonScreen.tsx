@@ -1,7 +1,7 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useLocation } from 'react-router-dom'
 import Header from '../components/Header.tsx'
-import LessonView from '../components/LessonView.tsx'
+import FolderLessonView from '../components/FolderLessonView.tsx'
 import { db } from '../db.ts'
 import { useIdParam } from '../hooks.ts'
 
@@ -30,7 +30,7 @@ export default function LessonScreen() {
   return (
     <>
       <Header back={back} title={folder.name} />
-      <LessonView folderId={folderId} />
+      <FolderLessonView folderId={folderId} />
     </>
   )
 }

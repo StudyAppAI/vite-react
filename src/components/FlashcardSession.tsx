@@ -1,10 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { db, saveReviewResult, type Flashcard } from '../db.ts'
 import ComingSoonButton from './ComingSoonButton.tsx'
+import LessonPopup from './LessonPopup.tsx'
 
 interface Props {
   folderIds: number[]
   onDone: () => void
+}
+
+// A flashcard ready to show: its topic name and its four answers in a random order.
+interface Card extends Flashcard {
+  topicName: string
+  choices: string[]
 }
 
 function shuffle<T>(items: T[]): T[] {
@@ -16,38 +23,45 @@ function shuffle<T>(items: T[]): T[] {
   return a
 }
 
-// The one flashcard session. Both /classes/:classId/review/session and
-// /review/session show this, reading cards straight from the flashcards table.
+const prepare = (cards: Card[]) => shuffle(cards).map((c) => ({ ...c, choices: shuffle(c.choices) }))
+
+// The one flashcard session. Both /classes/:classId/flashcards/session and
+// /flashcards/session show this, reading cards straight from the flashcards
+// table. Each card is one question row from a topic: Topic, Question and
+// four multiple-choice answers.
 export default function FlashcardSession({ folderIds, onDone }: Props) {
-  const [cards, setCards] = useState<Flashcard[] | null>(null)
+  const [cards, setCards] = useState<Card[] | null>(null)
   const [index, setIndex] = useState(0)
-  const [revealed, setRevealed] = useState(false)
-  const [missedCurrent, setMissedCurrent] = useState(false)
+  const [picked, setPicked] = useState<string | null>(null)
   const [results, setResults] = useState<Map<number, boolean>>(new Map())
   const [finished, setFinished] = useState(false)
+  const [lessonTopic, setLessonTopic] = useState<number | null>(null)
+  const closeLesson = useCallback(() => setLessonTopic(null), [])
 
   const folderKey = folderIds.join(',')
 
   useEffect(() => {
     let cancelled = false
     const ids = folderKey ? folderKey.split(',').map(Number) : []
-    db.flashcards
-      .where('folderId')
-      .anyOf(ids)
-      .toArray()
-      .then((loaded) => {
-        if (!cancelled) setCards(shuffle(loaded))
-      })
+    ;(async () => {
+      const loaded = await db.flashcards.where('folderId').anyOf(ids).toArray()
+      const topics = new Map((await db.topics.where('folderId').anyOf(ids).toArray()).map((t) => [t.id, t.name]))
+      const ready = loaded.map((c) => ({
+        ...c,
+        topicName: topics.get(c.topicId) ?? '',
+        choices: [c.correctAnswer, ...c.wrongAnswers],
+      }))
+      if (!cancelled) setCards(prepare(ready))
+    })()
     return () => {
       cancelled = true
     }
   }, [folderKey])
 
-  const start = (deck: Flashcard[]) => {
-    setCards(shuffle(deck))
+  const start = (deck: Card[]) => {
+    setCards(prepare(deck))
     setIndex(0)
-    setRevealed(false)
-    setMissedCurrent(false)
+    setPicked(null)
     setResults(new Map())
     setFinished(false)
   }
@@ -85,8 +99,12 @@ export default function FlashcardSession({ folderIds, onDone }: Props) {
             <ul className="list">
               {missed.map((c) => (
                 <li key={c.id} className="missed-row">
-                  <p className="missed-front">{c.front}</p>
-                  <p className="missed-back">{c.back}</p>
+                  {c.topicName && <p className="missed-topic">Topic: {c.topicName}</p>}
+                  <p className="missed-front">{c.question}</p>
+                  <p className="missed-back">Answer: {c.correctAnswer}</p>
+                  <button className="text-action left" onClick={() => setLessonTopic(c.topicId)}>
+                    See Lesson For This Question
+                  </button>
                 </li>
               ))}
             </ul>
@@ -101,27 +119,30 @@ export default function FlashcardSession({ folderIds, onDone }: Props) {
         >
           Done
         </button>
+        {lessonTopic !== null && <LessonPopup topicId={lessonTopic} onClose={closeLesson} />}
       </div>
     )
   }
 
   const card = cards[index]
+  const answered = picked !== null
+  const wasRight = picked === card.correctAnswer
+
+  const choose = async (choice: string) => {
+    if (answered) return
+    setPicked(choice)
+    const correct = choice === card.correctAnswer
+    setResults(new Map(results).set(card.id, correct))
+    await saveReviewResult(card.id, correct)
+  }
 
   const next = () => {
     if (index + 1 >= cards.length) {
       setFinished(true)
     } else {
       setIndex(index + 1)
-      setRevealed(false)
-      setMissedCurrent(false)
+      setPicked(null)
     }
-  }
-
-  const answer = async (correct: boolean) => {
-    await saveReviewResult(card.id, correct)
-    setResults(new Map(results).set(card.id, correct))
-    if (correct) next()
-    else setMissedCurrent(true)
   }
 
   return (
@@ -135,47 +156,51 @@ export default function FlashcardSession({ folderIds, onDone }: Props) {
         </span>
       </div>
 
-      <button
-        className={`flashcard ${revealed ? 'revealed' : ''}`}
-        onClick={() => setRevealed(true)}
-        disabled={revealed}
-        aria-label={revealed ? undefined : 'Show answer'}
-      >
-        {card.concept && <span className="concept">{card.concept}</span>}
-        <span className="front">{card.front}</span>
-        {revealed && (
-          <>
-            <span className="divider" />
-            <span className="back">{card.back}</span>
-          </>
+      <div className="mc-card">
+        {card.topicName && (
+          <p className="mc-topic">
+            <span>Topic:</span> {card.topicName}
+          </p>
         )}
+        <p className="mc-question">
+          <span>Question:</span> {card.question}
+        </p>
+        <div className="mc-choices" role="group" aria-label="Answers">
+          {card.choices.map((choice, i) => {
+            const state = !answered
+              ? ''
+              : choice === card.correctAnswer
+                ? 'right'
+                : choice === picked
+                  ? 'wrong'
+                  : 'dim'
+            return (
+              <button key={i} className={`mc-choice ${state}`} disabled={answered} onClick={() => choose(choice)}>
+                <span className="mc-letter">{String.fromCharCode(65 + i)}</span>
+                <span>{choice}</span>
+              </button>
+            )
+          })}
+        </div>
+        {answered && (
+          <p className={`mc-result ${wasRight ? 'right' : 'wrong'}`} role="status">
+            {wasRight ? 'Correct!' : `Not quite. The answer is: ${card.correctAnswer}`}
+          </p>
+        )}
+      </div>
+
+      <button className="secondary block" onClick={() => setLessonTopic(card.topicId)}>
+        See Lesson For This Question
       </button>
 
-      {!revealed && (
-        <button className="primary block" onClick={() => setRevealed(true)}>
-          Show answer
+      {answered && !wasRight && <ComingSoonButton label="Explain this answer" className="block" />}
+      {answered && (
+        <button className="primary block" onClick={next}>
+          {index + 1 >= cards.length ? 'See my score' : 'Next card'}
         </button>
       )}
 
-      {revealed && !missedCurrent && (
-        <div className="answer-buttons">
-          <button className="missed" onClick={() => answer(false)}>
-            Missed it
-          </button>
-          <button className="got" onClick={() => answer(true)}>
-            Got it
-          </button>
-        </div>
-      )}
-
-      {missedCurrent && (
-        <div className="after-miss">
-          <ComingSoonButton label="Explain this answer" className="block" />
-          <button className="primary block" onClick={next}>
-            {index + 1 >= cards.length ? 'See my score' : 'Next card'}
-          </button>
-        </div>
-      )}
+      {lessonTopic !== null && <LessonPopup topicId={lessonTopic} onClose={closeLesson} />}
     </div>
   )
 }

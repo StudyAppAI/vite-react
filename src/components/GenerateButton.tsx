@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db.ts'
-import { generateForFolder, useIsGenerating, type GenerateKind } from '../ai/actions.ts'
+import { generateForFolder, useIsGenerating, useIsRunning, type GenerateKind } from '../ai/actions.ts'
 import { useOnline } from '../useOnline.ts'
 
 interface Props {
@@ -20,16 +20,19 @@ interface Props {
 export default function GenerateButton({ folderId, kind, small = false, linkWhenEmpty = true }: Props) {
   const online = useOnline()
   const generating = useIsGenerating(folderId, kind)
+  const readingTopics = useIsRunning(`topics:${folderId}`)
   const [result, setResult] = useState<{ text: string; error: boolean } | null>(null)
 
   const state = useLiveQuery(
     async () => {
       const folder = await db.folders.get(folderId)
       const items = await db.files.where('folderId').equals(folderId).toArray()
+      // Flashcards: the folder has a deck. Lesson: every topic has its lesson.
+      const topicCount = await db.topics.where('folderId').equals(folderId).count()
       const exists =
         kind === 'flashcards'
           ? (await db.flashcards.where('folderId').equals(folderId).count()) > 0
-          : (await db.lessons.where('folderId').equals(folderId).count()) > 0
+          : topicCount > 0 && (await db.topicLessons.where('folderId').equals(folderId).count()) >= topicCount
       return {
         folder,
         exists,
@@ -67,7 +70,7 @@ export default function GenerateButton({ folderId, kind, small = false, linkWhen
       : null
 
   const run = async () => {
-    if (kind === 'lesson' && state.exists && !window.confirm('Replace this folder’s lesson with a new one?')) {
+    if (kind === 'lesson' && state.exists && !window.confirm('Replace the lessons for every topic in this folder with new ones?')) {
       return
     }
     setResult(null)
@@ -100,7 +103,7 @@ export default function GenerateButton({ folderId, kind, small = false, linkWhen
       <button
         type="button"
         className={`generate-button ${kind}`}
-        disabled={generating || blocked !== null}
+        disabled={generating || readingTopics || blocked !== null}
         onClick={run}
       >
         {generating && <span className="spinner" aria-hidden="true" />}

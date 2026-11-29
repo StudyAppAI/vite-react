@@ -6,6 +6,7 @@ import FilePicker from '../components/FilePicker.tsx'
 import PasteTextSheet from '../components/PasteTextSheet.tsx'
 import ContentItemRow from '../components/ContentItemRow.tsx'
 import GenerateButton from '../components/GenerateButton.tsx'
+import TopicTableSection from '../components/TopicTableSection.tsx'
 import EditableName from '../components/EditableName.tsx'
 import { TrashIcon } from '../components/icons.tsx'
 import {
@@ -28,10 +29,13 @@ export default function FolderScreen() {
   const folder = useLiveQuery(() => db.folders.get(folderId), [folderId], null)
   const items = useLiveQuery(() => db.files.where('folderId').equals(folderId).sortBy('createdAt'), [folderId])
   const cardCount = useLiveQuery(() => db.flashcards.where('folderId').equals(folderId).count(), [folderId], 0)
-  const hasLesson = useLiveQuery(
-    async () => (await db.lessons.where('folderId').equals(folderId).count()) > 0,
+  const lessons = useLiveQuery(
+    async () => ({
+      topics: await db.topics.where('folderId').equals(folderId).count(),
+      lessons: await db.topicLessons.where('folderId').equals(folderId).count(),
+    }),
     [folderId],
-    false,
+    { topics: 0, lessons: 0 },
   )
   const [pasting, setPasting] = useState(false)
   const navigate = useNavigate()
@@ -114,6 +118,8 @@ export default function FolderScreen() {
         </button>
       </div>
 
+      <TopicTableSection folderId={folderId} />
+
       <h2 className="section-header">Flashcards</h2>
       <div className="action-card">
         <p className="row-detail">{cardCount === 0 ? 'No flashcards yet.' : `Deck: ${plural(cardCount, 'flashcard')}`}</p>
@@ -122,7 +128,11 @@ export default function FolderScreen() {
 
       <h2 className="section-header">Lesson</h2>
       <div className="action-card">
-        <p className="row-detail">{hasLesson ? 'Lesson ready.' : 'No lesson yet.'}</p>
+        <p className="row-detail">
+          {lessons.lessons === 0
+            ? 'No lessons yet.'
+            : `Lessons for ${lessons.lessons} of ${plural(lessons.topics, 'topic')}.`}
+        </p>
         <GenerateButton folderId={folderId} kind="lesson" linkWhenEmpty={false} />
       </div>
 

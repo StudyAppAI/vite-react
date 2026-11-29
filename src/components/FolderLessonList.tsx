@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db.ts'
-import { folderTypeLabel, useFolders } from '../hooks.ts'
+import { folderTypeLabel, plural, useFolders } from '../hooks.ts'
 import FolderBadge from './FolderBadge.tsx'
 import GenerateButton from './GenerateButton.tsx'
 import BulkGenerateButton from './BulkGenerateButton.tsx'
@@ -18,18 +18,24 @@ export default function FolderLessonList({ classId, lessonPath }: Props) {
   const folders = useFolders(classId)
   const info = useLiveQuery(
     async () => {
-      const withLesson = new Set((await db.lessons.where('classId').equals(classId).toArray()).map((l) => l.folderId))
+      // Per folder: how many topics, and how many of them have a lesson.
+      const topicCounts = new Map<number, number>()
+      await db.topics.where('classId').equals(classId).each((t) => topicCounts.set(t.folderId, (topicCounts.get(t.folderId) ?? 0) + 1))
+      const lessonCounts = new Map<number, number>()
+      await db.topicLessons.where('classId').equals(classId).each((l) => lessonCounts.set(l.folderId, (lessonCounts.get(l.folderId) ?? 0) + 1))
       const withText = new Set<number>()
       await db.files.where('classId').equals(classId).each((f) => {
         if (f.folderId !== null && f.extractedText) withText.add(f.folderId)
       })
-      return { withLesson, withText }
+      return { topicCounts, lessonCounts, withText }
     },
     [classId],
   )
 
   if (folders === undefined || info === undefined) return null
-  const { withLesson, withText } = info
+  const { topicCounts, lessonCounts, withText } = info
+  const lessonsIn = (id: number) => lessonCounts.get(id) ?? 0
+  const complete = (id: number) => (topicCounts.get(id) ?? 0) > 0 && lessonsIn(id) >= (topicCounts.get(id) ?? 0)
   if (folders.length === 0) {
     return (
       <div className="bulk-box">
@@ -39,7 +45,7 @@ export default function FolderLessonList({ classId, lessonPath }: Props) {
     )
   }
 
-  const needLesson = folders.filter((f) => withText.has(f.id) && !withLesson.has(f.id))
+  const needLesson = folders.filter((f) => withText.has(f.id) && !complete(f.id))
 
   return (
     <>
@@ -62,7 +68,8 @@ export default function FolderLessonList({ classId, lessonPath }: Props) {
       </div>
       <ul className="list">
         {folders.map((f) => {
-          const has = withLesson.has(f.id)
+          const has = lessonsIn(f.id) > 0
+          const topics = topicCounts.get(f.id) ?? 0
           return (
             <li key={f.id} className="lesson-item">
               <div className="row">
@@ -71,7 +78,11 @@ export default function FolderLessonList({ classId, lessonPath }: Props) {
                   <span className="row-title">{f.name}</span>
                   <span className="row-detail">
                     {folderTypeLabel(f)} ·{' '}
-                    {has ? 'Lesson ready' : withText.has(f.id) ? 'No lesson yet' : 'No content yet'}
+                    {has
+                      ? `Lessons for ${lessonsIn(f.id)} of ${plural(topics, 'topic')}`
+                      : withText.has(f.id)
+                        ? 'No lesson yet'
+                        : 'No content yet'}
                   </span>
                 </span>
               </div>

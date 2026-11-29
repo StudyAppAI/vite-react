@@ -1,9 +1,24 @@
-// Every AI button in the app calls generateForFolder() below. It sends the
-// action name and the folder's content to /api/generate, which holds the
-// prompts and the Claude API key. No prompt text or key is in the app.
+// Every AI button in the app calls a function in this file. Each one sends an
+// action name and content to /api/generate, which holds the prompts and the
+// Claude API key. No prompt text or key is in the app.
+//
+// How it fits together:
+//   1. A folder's files are read once into its topic table (buildTopicTable).
+//   2. Claude fills question rows for each topic; every row becomes a
+//      multiple-choice flashcard (generateFlashcards / addMoreFlashcards).
+//   3. Each topic gets a visual lesson (generateLesson), which can get more
+//      practice questions and examples later.
 
 import { useSyncExternalStore } from 'react'
-import { db, type LessonContent } from '../db.ts'
+import {
+  db,
+  getTopicsForFolder,
+  type LessonExample,
+  type LessonStep,
+  type PracticeQuestion,
+  type Topic,
+  type TopicLesson,
+} from '../db.ts'
 import { getToken } from '../auth.ts'
 
 export type GenerateKind = 'flashcards' | 'lesson'
@@ -12,10 +27,14 @@ export class GenerateError extends Error {}
 
 // Vercel accepts request bodies up to 4.5 MB.
 const MAX_BODY_BYTES = 4_000_000
+// Files are sent to buildTopicTable in batches of about this much text.
+const BATCH_CHARS = 2_500_000
+// Topics are sent to the flashcard actions this many at a time.
+const TOPICS_PER_REQUEST = 10
 
-// ---------- Which folders are generating right now ----------
-// Shared by every copy of a button, so the same folder shows "Generating…"
-// on every screen and can't be started twice.
+// ---------- What is running right now ----------
+// Shared by every copy of a button, so the same folder or topic shows
+// "Generating…" on every screen and can't be started twice.
 
 const running = new Set<string>()
 const listeners = new Set<() => void>()
@@ -28,7 +47,17 @@ function setRunning(key: string, on: boolean) {
   listeners.forEach((l) => l())
 }
 
-export function useIsGenerating(folderId: number, kind: GenerateKind): boolean {
+async function exclusively<T>(key: string, work: () => Promise<T>): Promise<T> {
+  if (running.has(key)) throw new GenerateError('This is already being generated.')
+  setRunning(key, true)
+  try {
+    return await work()
+  } finally {
+    setRunning(key, false)
+  }
+}
+
+export function useIsRunning(key: string): boolean {
   const current = useSyncExternalStore(
     (l) => {
       listeners.add(l)
@@ -36,17 +65,11 @@ export function useIsGenerating(folderId: number, kind: GenerateKind): boolean {
     },
     () => snapshot,
   )
-  return current.split('|').includes(`${kind}:${folderId}`)
+  return current.split('|').includes(key)
 }
 
-// ---------- Folder content ----------
-
-export async function getFolderText(folderId: number): Promise<string> {
-  const items = await db.files.where('folderId').equals(folderId).sortBy('createdAt')
-  return items
-    .filter((i) => i.extractedText)
-    .map((i) => `### ${i.name}\n${i.extractedText}`)
-    .join('\n\n')
+export function useIsGenerating(folderId: number, kind: GenerateKind): boolean {
+  return useIsRunning(`${kind}:${folderId}`)
 }
 
 // ---------- Talking to the server ----------
@@ -56,9 +79,7 @@ async function callGenerate(payload: Record<string, unknown>): Promise<Record<st
 
   const body = JSON.stringify(payload)
   if (new Blob([body]).size > MAX_BODY_BYTES) {
-    throw new GenerateError(
-      'This folder has too much text to send at once. Split its content into smaller folders.',
-    )
+    throw new GenerateError('This is too much text to send at once. Split the folder’s content into smaller folders.')
   }
 
   let response: Response
@@ -81,78 +102,290 @@ async function callGenerate(payload: Record<string, unknown>): Promise<Record<st
   throw new GenerateError(`Something went wrong on the server (error ${response.status}). Try again.`)
 }
 
-function isText(v: unknown): v is string {
-  return typeof v === 'string' && v.trim().length > 0
+const isText = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0
+const key = (s: string) => s.trim().toLowerCase()
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+const topicRow = (t: Topic) => ({ topic: t.name, courseContent: t.courseContent, explanation: t.explanation })
+
+async function folderContext(folderId: number) {
+  const folder = await db.folders.get(folderId)
+  if (!folder) throw new GenerateError('This folder no longer exists.')
+  const studyClass = await db.classes.get(folder.classId)
+  return { folder, className: studyClass?.name ?? '', folderName: folder.name }
 }
 
-// ---------- The one function every AI button calls ----------
-// kind "flashcards": makes the folder's deck, or adds to it if it has cards.
-// kind "lesson": makes the folder's lesson, replacing any existing one.
+// ---------- 1. Topic table ----------
+
+// Files whose text has been read but not yet put into the topic table.
+async function unreadFiles(folderId: number) {
+  const items = await db.files.where('folderId').equals(folderId).sortBy('createdAt')
+  return items.filter((i) => i.extractedText && !i.inTopicTable)
+}
+
+// Reads the folder's new files into its topic table. Returns how many topics
+// were added or updated.
+async function readIntoTopicTable(folderId: number): Promise<number> {
+  const { folder, className, folderName } = await folderContext(folderId)
+  const files = await unreadFiles(folderId)
+  if (files.length === 0) return 0
+
+  // Send the files in batches so a very large folder still fits.
+  const batches: (typeof files)[] = [[]]
+  let size = 0
+  for (const f of files) {
+    const length = f.extractedText!.length
+    if (size + length > BATCH_CHARS && batches[batches.length - 1].length > 0) {
+      batches.push([])
+      size = 0
+    }
+    batches[batches.length - 1].push(f)
+    size += length
+  }
+
+  let changed = 0
+  for (const batch of batches) {
+    const existing = await getTopicsForFolder(folderId)
+    const data = await callGenerate({
+      action: 'buildTopicTable',
+      className,
+      folderName,
+      files: batch.map((f) => ({ name: f.name, text: f.extractedText })),
+      existingTopics: existing.map(topicRow),
+    })
+    const rows = Array.isArray(data.topics) ? data.topics : []
+    await db.transaction('rw', db.topics, db.files, async () => {
+      let order = Math.max(0, ...existing.map((t) => t.order))
+      for (const row of rows) {
+        if (!isText(row?.topic) || !isText(row?.courseContent) || !isText(row?.explanation)) continue
+        const match = existing.find((t) => key(t.name) === key(row.topic))
+        if (match) {
+          const sources = [match.sourceFiles, row.sourceFiles].filter(isText).join('; ')
+          await db.topics.update(match.id, {
+            sourceFiles: sources,
+            courseContent: row.courseContent,
+            explanation: row.explanation,
+          })
+        } else {
+          await db.topics.add({
+            classId: folder.classId,
+            folderId,
+            name: row.topic.trim(),
+            sourceFiles: isText(row.sourceFiles) ? row.sourceFiles : '',
+            courseContent: row.courseContent,
+            explanation: row.explanation,
+            order: ++order,
+            createdAt: Date.now(),
+          })
+        }
+        changed++
+      }
+      for (const f of batch) await db.files.update(f.id, { inTopicTable: true })
+    })
+  }
+  return changed
+}
+
+// "Build topic table": reads only the files not read yet.
+export async function buildTopicTable(folderId: number): Promise<string> {
+  return exclusively(`topics:${folderId}`, async () => {
+    if ((await unreadFiles(folderId)).length === 0) return 'Every file is already in the topic table.'
+    const changed = await readIntoTopicTable(folderId)
+    return `Topic table updated: ${plural(changed, 'topic')} added or changed.`
+  })
+}
+
+// Makes sure the topic table has every file in it, and returns its topics.
+async function topicsReady(folderId: number): Promise<Topic[]> {
+  if ((await unreadFiles(folderId)).length > 0) await readIntoTopicTable(folderId)
+  const topics = await getTopicsForFolder(folderId)
+  if (topics.length === 0) throw new GenerateError('Add content first.')
+  return topics
+}
+
+// ---------- 2. Flashcards ----------
+
+// Topics with no questions get 5 (generateFlashcards); topics that already
+// have questions get 3 more (addMoreFlashcards). Every row Claude returns
+// becomes a flashcard under its topic. Returns how many were added.
+async function fillQuestions(folderId: number): Promise<number> {
+  const { folder, className, folderName } = await folderContext(folderId)
+  const topics = await topicsReady(folderId)
+  const cards = await db.flashcards.where('folderId').equals(folderId).toArray()
+  const questionsOf = (t: Topic) => cards.filter((c) => c.topicId === t.id).map((c) => c.question)
+
+  const fresh = topics.filter((t) => questionsOf(t).length === 0)
+  const more = topics.filter((t) => questionsOf(t).length > 0)
+  const byName = new Map(topics.map((t) => [key(t.name), t]))
+
+  let added = 0
+  for (const [action, group] of [
+    ['generateFlashcards', fresh],
+    ['addMoreFlashcards', more],
+  ] as const) {
+    for (let i = 0; i < group.length; i += TOPICS_PER_REQUEST) {
+      const chunk = group.slice(i, i + TOPICS_PER_REQUEST)
+      const data = await callGenerate({
+        action,
+        className,
+        folderName,
+        topics: chunk.map((t) => ({ ...topicRow(t), existingQuestions: questionsOf(t) })),
+      })
+      const now = Date.now()
+      const rows = (Array.isArray(data.rows) ? data.rows : [])
+        .filter((r) => isText(r?.question) && isText(r?.correctAnswer) && Array.isArray(r?.wrongAnswers))
+        .flatMap((r, n) => {
+          const topic = byName.get(key(String(r.topic)))
+          if (!topic) return []
+          return [
+            {
+              classId: folder.classId,
+              folderId,
+              topicId: topic.id,
+              question: r.question.trim(),
+              correctAnswer: r.correctAnswer.trim(),
+              wrongAnswers: (r.wrongAnswers as unknown[]).filter(isText).slice(0, 3),
+              createdAt: now + n,
+            },
+          ]
+        })
+        .filter((r) => r.wrongAnswers.length === 3)
+      await db.flashcards.bulkAdd(rows)
+      added += rows.length
+    }
+  }
+  return added
+}
+
+// ---------- 3. Lessons ----------
+
+const lessonText = (l: TopicLesson) =>
+  [l.explanation, ...l.steps.map((s, i) => `Step ${i + 1}: ${s.explanation}`)].join('\n')
+
+function readSteps(v: unknown): LessonStep[] {
+  return (Array.isArray(v) ? v : [])
+    .filter((s) => isText(s?.explanation))
+    .map((s) => ({ visual: s.visual ?? null, explanation: s.explanation }))
+}
+
+// Makes (or remakes) the visual lesson for one topic.
+export async function generateTopicLesson(topicId: number): Promise<string> {
+  return exclusively(`topicLesson:${topicId}`, async () => {
+    const topic = await db.topics.get(topicId)
+    if (!topic) throw new GenerateError('This topic no longer exists.')
+    const studyClass = await db.classes.get(topic.classId)
+    const questions = (await db.flashcards.where('topicId').equals(topicId).toArray()).map((c) => ({
+      question: c.question,
+      correctAnswer: c.correctAnswer,
+    }))
+    const data = await callGenerate({
+      action: 'generateLesson',
+      className: studyClass?.name ?? '',
+      topic: topicRow(topic),
+      questions,
+    })
+    const lesson = data.lesson as Record<string, unknown> | undefined
+    const steps = readSteps(lesson?.steps)
+    if (!lesson || !isText(lesson.explanation) || steps.length === 0) {
+      throw new GenerateError('The lesson came back in the wrong format. Try again.')
+    }
+    const practice = lesson.practiceQuestion as PracticeQuestion | null
+    await db.transaction('rw', db.topicLessons, async () => {
+      await db.topicLessons.where('topicId').equals(topicId).delete()
+      await db.topicLessons.add({
+        classId: topic.classId,
+        folderId: topic.folderId,
+        topicId,
+        explanation: lesson.explanation as string,
+        steps,
+        practiceQuestions: practice && isText(practice.question) ? [practice] : [],
+        examples: [],
+        createdAt: Date.now(),
+      })
+    })
+    return 'Lesson ready.'
+  })
+}
+
+// Makes lessons for the folder's topics: the ones without a lesson, or every
+// topic when all of them already have one ("Regenerate lesson").
+async function fillLessons(folderId: number): Promise<string> {
+  const topics = await topicsReady(folderId)
+  const have = new Set((await db.topicLessons.where('folderId').equals(folderId).toArray()).map((l) => l.topicId))
+  const missing = topics.filter((t) => !have.has(t.id))
+  const todo = missing.length > 0 ? missing : topics
+  const failed: string[] = []
+  for (const t of todo) {
+    try {
+      await generateTopicLesson(t.id)
+    } catch (e) {
+      if (e instanceof GenerateError && /internet|access code|reach the server/i.test(e.message)) throw e
+      failed.push(`${t.name}: ${e instanceof Error ? e.message : 'failed'}`)
+    }
+  }
+  const made = todo.length - failed.length
+  return failed.length
+    ? `Made lessons for ${plural(made, 'topic')}. ${failed.join(' ')}`
+    : `Made lessons for ${plural(made, 'topic')}.`
+}
+
+// "Another practice question" at the end of a topic's lesson.
+export async function addPracticeQuestion(topicId: number): Promise<string> {
+  return exclusively(`practice:${topicId}`, async () => {
+    const { topic, lesson, className } = await lessonContext(topicId)
+    const data = await callGenerate({
+      action: 'generateAnotherQuestionInLesson',
+      className,
+      topic: topicRow(topic),
+      lessonText: lessonText(lesson),
+      previous: lesson.practiceQuestions.map((q) => q.question),
+    })
+    const q = data.practiceQuestion as PracticeQuestion | undefined
+    if (!q || !isText(q.question) || !isText(q.answer)) throw new GenerateError('The question came back in the wrong format.')
+    await db.topicLessons.update(lesson.id, { practiceQuestions: [...lesson.practiceQuestions, q] })
+    return 'Added a practice question.'
+  })
+}
+
+// "New example" in a topic's lesson.
+export async function addLessonExample(topicId: number): Promise<string> {
+  return exclusively(`example:${topicId}`, async () => {
+    const { topic, lesson, className } = await lessonContext(topicId)
+    const data = await callGenerate({
+      action: 'generateNewExampleForLesson',
+      className,
+      topic: topicRow(topic),
+      lessonText: lessonText(lesson),
+      previous: lesson.examples.map((e) => e.title),
+    })
+    const raw = data.example as Record<string, unknown> | undefined
+    const steps = readSteps(raw?.steps)
+    if (!raw || steps.length === 0) throw new GenerateError('The example came back in the wrong format.')
+    const example: LessonExample = { title: isText(raw.title) ? raw.title : 'New example', steps }
+    await db.topicLessons.update(lesson.id, { examples: [...lesson.examples, example] })
+    return 'Added a new example.'
+  })
+}
+
+async function lessonContext(topicId: number) {
+  const topic = await db.topics.get(topicId)
+  const lesson = await db.topicLessons.where('topicId').equals(topicId).first()
+  if (!topic || !lesson) throw new GenerateError('Make the lesson for this topic first.')
+  const studyClass = await db.classes.get(topic.classId)
+  return { topic, lesson, className: studyClass?.name ?? '' }
+}
+
+// ---------- The function every folder Generate button calls ----------
+// kind "flashcards": Generate flashcards / Add more flashcards.
+// kind "lesson": Generate interactive lesson / Regenerate lesson.
 // Returns a short message saying what happened.
 
 export async function generateForFolder(folderId: number, kind: GenerateKind): Promise<string> {
-  const key = `${kind}:${folderId}`
-  if (running.has(key)) throw new GenerateError('Already generating for this folder.')
-  setRunning(key, true)
-  try {
-    const folder = await db.folders.get(folderId)
-    if (!folder) throw new GenerateError('This folder no longer exists.')
-    const studyClass = await db.classes.get(folder.classId)
-    const text = await getFolderText(folderId)
-    if (!text) throw new GenerateError('Add content first.')
-
-    const base = { className: studyClass?.name ?? '', folderName: folder.name, text }
-
-    if (kind === 'lesson') {
-      const data = await callGenerate({ action: 'generateLesson', ...base })
-      const lesson = data.lesson as LessonContent | undefined
-      if (!lesson || !isText(lesson.title) || !Array.isArray(lesson.sections)) {
-        throw new GenerateError('The lesson came back in the wrong format. Try again.')
-      }
-      await db.transaction('rw', db.lessons, async () => {
-        await db.lessons.where('folderId').equals(folderId).delete()
-        await db.lessons.add({ classId: folder.classId, folderId, content: lesson, createdAt: Date.now() })
-      })
-      return 'Lesson ready.'
-    }
-
-    const existing = await db.flashcards.where('folderId').equals(folderId).toArray()
-    const existingFronts = existing.map((c) => c.front)
-    const data = await callGenerate(
-      existing.length > 0
-        ? { action: 'addMoreFlashcards', ...base, existingFronts }
-        : { action: 'generateFlashcards', ...base },
-    )
-    const cards = Array.isArray(data.cards) ? data.cards : null
-    if (!cards) throw new GenerateError('The flashcards came back in the wrong format. Try again.')
-
-    const seen = new Set(existingFronts.map((f) => f.trim().toLowerCase()))
-    const now = Date.now()
-    const fresh = cards
-      .filter((c) => isText(c?.front) && isText(c?.back))
-      .filter((c) => {
-        const k = c.front.trim().toLowerCase()
-        if (seen.has(k)) return false
-        seen.add(k)
-        return true
-      })
-      .map((c, i) => ({
-        classId: folder.classId,
-        folderId,
-        front: c.front.trim(),
-        back: c.back.trim(),
-        concept: isText(c.concept) ? c.concept.trim() : '',
-        explanation: null,
-        createdAt: now + i,
-      }))
-    await db.flashcards.bulkAdd(fresh)
-
-    const n = fresh.length
-    if (existing.length > 0) return n === 0 ? 'No new flashcards were found.' : `Added ${n} flashcard${n === 1 ? '' : 's'}.`
-    return `Made ${n} flashcard${n === 1 ? '' : 's'}.`
-  } finally {
-    setRunning(key, false)
-  }
+  return exclusively(`${kind}:${folderId}`, async () => {
+    if (kind === 'lesson') return fillLessons(folderId)
+    const added = await fillQuestions(folderId)
+    return added === 0 ? 'No new flashcards were made. Try again.' : `Added ${plural(added, 'flashcard')}.`
+  })
 }
 
 // ---------- Several folders at once ----------
