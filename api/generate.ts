@@ -21,6 +21,18 @@ import {
 // request is reported to the user as declined.
 const MODEL = 'claude-haiku-5-5'
 
+// The workspace ID from Vercel, without stray spaces or quotes.
+function workspaceId(): string | undefined {
+  const value = process.env.ANTHROPIC_WORKSPACE_ID?.trim().replace(/^["']+|["']+$/g, '').trim()
+  return value || undefined
+}
+
+// The message inside an error from the Claude API.
+function apiMessage(e: InstanceType<typeof Anthropic.APIError>): string {
+  const inner = (e.error as { error?: { message?: unknown } } | undefined)?.error?.message
+  return typeof inner === 'string' ? inner : e.message
+}
+
 class BadOutput extends Error {}
 class BadInput extends Error {}
 
@@ -312,7 +324,7 @@ export async function POST(request: Request): Promise<Response> {
 
     // Reads ANTHROPIC_API_KEY. An API key that isn't tied to one workspace
     // must say which workspace to use: set ANTHROPIC_WORKSPACE_ID in Vercel.
-    const workspace = process.env.ANTHROPIC_WORKSPACE_ID?.trim()
+    const workspace = workspaceId()
     const client = new Anthropic(workspace ? { defaultHeaders: { 'anthropic-workspace-id': workspace } } : {})
     const message = await client.messages
       .stream({
@@ -349,23 +361,27 @@ export async function POST(request: Request): Promise<Response> {
     if (e instanceof BadOutput) {
       return json({ error: `Claude’s answer wasn’t in the expected format (${e.message}). Try again.` }, 502)
     }
+    // Any error about the workspace: say whether the ID reached this
+    // deployment, and pass on Anthropic's own reason.
+    if (e instanceof Anthropic.APIError && /workspace/i.test(apiMessage(e))) {
+      const id = workspaceId()
+      return json(
+        {
+          error: id
+            ? `Server setup problem: Anthropic didn’t accept the workspace ID in ANTHROPIC_WORKSPACE_ID (${id.slice(0, 10)}…). Anthropic said: “${apiMessage(e)}” Check that the ID is copied exactly from the Anthropic Console, that it’s the workspace your API key belongs to, then redeploy.`
+            : 'Server setup problem: the Anthropic API key isn’t tied to a workspace, and ANTHROPIC_WORKSPACE_ID isn’t set on this deployment. If you just added it in Vercel, redeploy (Deployments → ⋯ → Redeploy) so this deployment can see it. Or use an API key created inside a workspace.',
+        },
+        500,
+      )
+    }
     if (e instanceof Anthropic.AuthenticationError) {
       return json({ error: 'Server setup problem: ANTHROPIC_API_KEY was rejected.' }, 500)
     }
     if (e instanceof Anthropic.RateLimitError) {
       return json({ error: 'Claude is busy right now. Wait a minute and try again.' }, 429)
     }
-    if (e instanceof Anthropic.BadRequestError && /workspace/i.test(e.message)) {
-      return json(
-        {
-          error:
-            'Server setup problem: the Anthropic API key isn’t tied to a workspace. In Vercel, add ANTHROPIC_WORKSPACE_ID with your workspace ID (it starts with wrkspc_), or use an API key created inside a workspace, then redeploy.',
-        },
-        500,
-      )
-    }
     if (e instanceof Anthropic.BadRequestError) {
-      return json({ error: `Claude couldn’t take this request: ${e.message}` }, 400)
+      return json({ error: `Claude couldn’t take this request: ${apiMessage(e)}` }, 400)
     }
     if (e instanceof Anthropic.APIError) {
       return json({ error: 'Claude had a problem answering. Try again in a moment.' }, 502)
