@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import EditableName from './EditableName.tsx'
+import NameSheet from './NameSheet.tsx'
 import SetEditorSheet from './SetEditorSheet.tsx'
 import { TrashIcon } from './icons.tsx'
-import { db, deleteStudySet, getStudySets, updateStudySet, type StudySet } from '../db.ts'
+import { addClass, db, deleteStudySet, getStudySets, updateStudySet, type StudySet } from '../db.ts'
 import { plural } from '../hooks.ts'
 
 // "My sets" on the Flashcards tab: flashcard sets the user made from any
@@ -19,6 +20,7 @@ export default function StudySets() {
     return { sets, folders, cardCounts }
   })
   const [editing, setEditing] = useState<StudySet | 'new' | null>(null)
+  const [addingClass, setAddingClass] = useState(false)
 
   if (!data) return null
   const { sets, folders, cardCounts } = data
@@ -61,8 +63,14 @@ export default function StudySets() {
                   </button>
                 </div>
                 <p className="set-detail">
-                  {plural(ids.length, 'folder')} · {plural(cards, 'card')}
-                  {names.length > 0 && <span className="set-folders"> · {names.join(', ')}</span>}
+                  {ids.length === 0 ? (
+                    'No folders yet'
+                  ) : (
+                    <>
+                      {plural(ids.length, 'folder')} · {plural(cards, 'card')}
+                      <span className="set-folders"> · {names.join(', ')}</span>
+                    </>
+                  )}
                 </p>
                 <div className="set-actions">
                   <button
@@ -73,20 +81,40 @@ export default function StudySets() {
                     Study set
                   </button>
                   <button className="secondary small-button" onClick={() => setEditing(set)}>
-                    Edit folders
+                    {ids.length === 0 ? 'Add folders' : 'Edit folders'}
                   </button>
                 </div>
-                {cards === 0 && <p className="generate-note">No flashcards in this set’s folders yet.</p>}
+                {cards === 0 && ids.length > 0 && (
+                  <p className="generate-note">No flashcards in this set’s folders yet.</p>
+                )}
               </li>
             )
           })}
         </ul>
       )}
-      <button className="secondary block spaced" onClick={() => setEditing('new')}>
-        + New set
-      </button>
+      <div className="button-row spaced">
+        <button className="primary" onClick={() => setEditing('new')}>
+          + New set
+        </button>
+        <button className="secondary" onClick={() => setAddingClass(true)}>
+          + Add class
+        </button>
+      </div>
 
       {editing && <SetEditorSheet set={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
+      {addingClass && (
+        <NameSheet
+          title="New class"
+          label="Class name"
+          placeholder="e.g. CS 101"
+          submitLabel="Add class and open it"
+          onSubmit={async (name) => {
+            const id = await addClass(name)
+            navigate(`/classes/${id}/content`)
+          }}
+          onClose={() => setAddingClass(false)}
+        />
+      )}
     </>
   )
 }

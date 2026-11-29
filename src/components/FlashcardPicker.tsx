@@ -97,7 +97,7 @@ export default function FlashcardPicker({ classId, sessionPath }: Props) {
   const allClassesOn = classes.length > 0 && classes.every((c) => pickedClasses.has(c.id))
 
   if (classes.length === 0) {
-    return <p className="empty">Add a class first.</p>
+    return <p className="empty">Add a class first with “+ Add class” above.</p>
   }
 
   return (

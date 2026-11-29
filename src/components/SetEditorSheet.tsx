@@ -55,7 +55,7 @@ export default function SetEditorSheet({ set, onClose }: Props) {
 
   const save = async () => {
     const trimmed = name.trim()
-    if (!trimmed || chosenIds.length === 0) return
+    if (!trimmed) return
     if (set) await updateStudySet(set.id, { name: trimmed, folderIds: chosenIds })
     else await addStudySet(trimmed, chosenIds)
     onClose()
@@ -85,7 +85,9 @@ export default function SetEditorSheet({ set, onClose }: Props) {
         </div>
 
         {folders.length === 0 ? (
-          <p className="notice-text">You don’t have any folders yet. Add folders to your classes first.</p>
+          <p className="notice-text">
+            You don’t have any folders yet. You can still create the set now and add folders to it later.
+          </p>
         ) : (
           <>
             <p className="field-label">Quick picks</p>
@@ -143,10 +145,13 @@ export default function SetEditorSheet({ set, onClose }: Props) {
           </>
         )}
 
-        <button className="primary block" disabled={!name.trim() || chosenIds.length === 0} onClick={save}>
-          {set ? 'Save set' : 'Create set'}
+        <button className="primary block" disabled={!name.trim()} onClick={save}>
+          {set ? 'Save set' : chosenIds.length === 0 ? 'Create empty set' : 'Create set'}
           {chosenIds.length > 0 ? ` · ${plural(chosenIds.length, 'folder')}, ${plural(cards, 'card')}` : ''}
         </button>
+        {chosenIds.length === 0 && (
+          <p className="generate-note">You can add folders to this set later with “Add folders”.</p>
+        )}
       </div>
     </Sheet>
   )

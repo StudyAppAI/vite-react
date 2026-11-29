@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db.ts'
-import { generateForFolder, useIsGenerating, useIsRunning, type GenerateKind } from '../ai/actions.ts'
+import { generateForFolder, useIsGenerating, type GenerateKind } from '../ai/actions.ts'
 import { useOnline } from '../useOnline.ts'
 
 interface Props {
@@ -20,7 +20,6 @@ interface Props {
 export default function GenerateButton({ folderId, kind, small = false, linkWhenEmpty = true }: Props) {
   const online = useOnline()
   const generating = useIsGenerating(folderId, kind)
-  const readingTopics = useIsRunning(`topics:${folderId}`)
   const [result, setResult] = useState<{ text: string; error: boolean } | null>(null)
 
   const state = useLiveQuery(
@@ -36,6 +35,8 @@ export default function GenerateButton({ folderId, kind, small = false, linkWhen
       return {
         folder,
         exists,
+        // Files whose text is ready but hasn't been read into the topic table yet.
+        newFiles: items.filter((i) => i.extractedText && !i.inTopicTable).length,
         hasText: items.some((i) => i.extractedText),
         reading: items.some((i) => i.extractedText === null && !i.extractionError),
       }
@@ -45,9 +46,13 @@ export default function GenerateButton({ folderId, kind, small = false, linkWhen
 
   if (!state) return null
 
+  // Flashcards: new files not read yet → Generate flashcards (reads them into
+  // the topic table, then makes their questions). Everything read and a deck
+  // exists → Add more flashcards (from the topic table only).
+  const addingMore = kind === 'flashcards' && state.exists && state.newFiles === 0
   const label =
     kind === 'flashcards'
-      ? state.exists
+      ? addingMore
         ? 'Add more flashcards'
         : 'Generate flashcards'
       : state.exists
@@ -56,9 +61,11 @@ export default function GenerateButton({ folderId, kind, small = false, linkWhen
 
   const busyLabel =
     kind === 'flashcards'
-      ? state.exists
+      ? addingMore
         ? 'Adding flashcards…'
-        : 'Generating flashcards…'
+        : state.newFiles > 0
+          ? `Reading ${state.newFiles === 1 ? '1 new file' : `${state.newFiles} new files`}, then making flashcards…`
+          : 'Generating flashcards…'
       : 'Generating lesson…'
 
   const blocked = !state.hasText
@@ -103,13 +110,18 @@ export default function GenerateButton({ folderId, kind, small = false, linkWhen
       <button
         type="button"
         className={`generate-button ${kind}`}
-        disabled={generating || readingTopics || blocked !== null}
+        disabled={generating || blocked !== null}
         onClick={run}
       >
         {generating && <span className="spinner" aria-hidden="true" />}
         {generating ? busyLabel : label}
       </button>
       {blocked && !generating && <p className="generate-note">{blocked}</p>}
+      {!blocked && !generating && kind === 'flashcards' && state.newFiles > 0 && state.exists && (
+        <p className="generate-note">
+          {state.newFiles === 1 ? '1 new file' : `${state.newFiles} new files`} will be read first.
+        </p>
+      )}
       {generating && <p className="generate-note">This can take a minute or two.</p>}
       {result && !generating && (
         <p className={`generate-note ${result.error ? 'error-text' : 'success-text'}`} role="status">

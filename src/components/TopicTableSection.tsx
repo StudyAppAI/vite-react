@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { clearTopicTable, db, getTopicsForFolder } from '../db.ts'
-import { buildTopicTable, useIsRunning } from '../ai/actions.ts'
+import { generateForFolder, useIsRunning } from '../ai/actions.ts'
 import { plural } from '../hooks.ts'
 import { useOnline } from '../useOnline.ts'
 
@@ -9,13 +9,13 @@ const paragraphs = (text: string) => text.split(/\n\s*\n/).filter((p) => p.trim(
 
 // A folder's topic table: every topic Claude found in the folder's files,
 // with what the course content says and a new explanation. Flashcards and
-// lessons are made from this table.
+// lessons are made from this table. It fills itself: Generate flashcards
+// (or Generate interactive lesson) reads any files not read yet first.
 export default function TopicTableSection({ folderId }: { folderId: number }) {
   const online = useOnline()
-  const building = useIsRunning(`topics:${folderId}`)
   const makingCards = useIsRunning(`flashcards:${folderId}`)
   const makingLessons = useIsRunning(`lesson:${folderId}`)
-  const busyElsewhere = makingCards || makingLessons
+  const busy = makingCards || makingLessons
   const data = useLiveQuery(async () => {
     const files = await db.files.where('folderId').equals(folderId).toArray()
     const questionCounts = new Map<number, number>()
@@ -32,25 +32,22 @@ export default function TopicTableSection({ folderId }: { folderId: number }) {
   if (!data) return null
   const { topics, unread, questionCounts } = data
 
-  const build = async () => {
-    setMessage(null)
-    try {
-      setMessage({ text: await buildTopicTable(folderId), error: false })
-    } catch (e) {
-      setMessage({ text: e instanceof Error ? e.message : 'Something went wrong. Try again.', error: true })
-    }
-  }
-
+  // Starts the table over from every file, then makes the flashcards again.
   const rebuild = async () => {
     if (
       !window.confirm(
-        'Rebuild the topic table from all files?\n\nThis can’t be undone. The current topics, and the flashcards and lessons made from them, will be deleted. Tap a Generate button afterwards to make them again.',
+        'Rebuild the topic table from all files?\n\nThis can’t be undone. The current topics, and the flashcards and lessons made from them, will be deleted. Every file is then read again and new flashcards are made.',
       )
     ) {
       return
     }
+    setMessage(null)
     await clearTopicTable(folderId)
-    await build()
+    try {
+      setMessage({ text: `Topic table rebuilt. ${await generateForFolder(folderId, 'flashcards')}`, error: false })
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : 'Something went wrong. Try again.', error: true })
+    }
   }
 
   return (
@@ -58,8 +55,12 @@ export default function TopicTableSection({ folderId }: { folderId: number }) {
       <h2 className="section-header">Topic table</h2>
       <div className="action-card">
         <p className="row-detail">
-          {topics.length === 0 ? 'No topics yet.' : plural(topics.length, 'topic')}
-          {unread > 0 && ` · ${plural(unread, 'new file')} not read yet`}
+          {topics.length === 0
+            ? 'No topics yet. The table fills in when you tap Generate flashcards.'
+            : plural(topics.length, 'topic')}
+          {unread > 0 &&
+            topics.length > 0 &&
+            ` · ${plural(unread, 'new file')} will be read when you tap Generate flashcards`}
         </p>
         {topics.length > 0 && (
           <ul className="list inset topic-list">
@@ -89,16 +90,9 @@ export default function TopicTableSection({ folderId }: { folderId: number }) {
             ))}
           </ul>
         )}
-        {unread > 0 && (
-          <button className="generate-button" disabled={building || busyElsewhere || !online} onClick={build}>
-            {building && <span className="spinner" aria-hidden="true" />}
-            {building ? 'Reading files…' : `Build topic table (${plural(unread, 'new file')})`}
-          </button>
-        )}
-        {unread > 0 && !online && <p className="generate-note">Needs internet</p>}
         {topics.length > 0 && (
-          <button className="text-action left" disabled={building || busyElsewhere || !online} onClick={rebuild}>
-            Rebuild topics from all files
+          <button className="text-action left" disabled={busy || !online} onClick={rebuild}>
+            {makingCards ? 'Working…' : 'Rebuild topics from all files'}
           </button>
         )}
         {message && (

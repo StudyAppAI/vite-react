@@ -310,7 +310,10 @@ export async function POST(request: Request): Promise<Response> {
     const prompt = prompts[action] as unknown as { system: string; user: (input: unknown) => string }
     const input = spec.read(body)
 
-    const client = new Anthropic() // reads ANTHROPIC_API_KEY
+    // Reads ANTHROPIC_API_KEY. An API key that isn't tied to one workspace
+    // must say which workspace to use: set ANTHROPIC_WORKSPACE_ID in Vercel.
+    const workspace = process.env.ANTHROPIC_WORKSPACE_ID?.trim()
+    const client = new Anthropic(workspace ? { defaultHeaders: { 'anthropic-workspace-id': workspace } } : {})
     const message = await client.messages
       .stream({
         model: MODEL,
@@ -351,6 +354,15 @@ export async function POST(request: Request): Promise<Response> {
     }
     if (e instanceof Anthropic.RateLimitError) {
       return json({ error: 'Claude is busy right now. Wait a minute and try again.' }, 429)
+    }
+    if (e instanceof Anthropic.BadRequestError && /workspace/i.test(e.message)) {
+      return json(
+        {
+          error:
+            'Server setup problem: the Anthropic API key isn’t tied to a workspace. In Vercel, add ANTHROPIC_WORKSPACE_ID with your workspace ID (it starts with wrkspc_), or use an API key created inside a workspace, then redeploy.',
+        },
+        500,
+      )
     }
     if (e instanceof Anthropic.BadRequestError) {
       return json({ error: `Claude couldn’t take this request: ${e.message}` }, 400)

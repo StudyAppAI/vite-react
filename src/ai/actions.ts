@@ -123,12 +123,14 @@ async function unreadFiles(folderId: number) {
   return items.filter((i) => i.extractedText && !i.inTopicTable)
 }
 
-// Reads the folder's new files into its topic table. Returns how many topics
-// were added or updated.
-async function readIntoTopicTable(folderId: number): Promise<number> {
+// Reads the folder's new files into its topic table and marks them as read.
+// Returns the ids of the topics it added and of the topics it updated.
+async function readIntoTopicTable(folderId: number): Promise<{ added: number[]; updated: number[] }> {
   const { folder, className, folderName } = await folderContext(folderId)
   const files = await unreadFiles(folderId)
-  if (files.length === 0) return 0
+  const added: number[] = []
+  const updated: number[] = []
+  if (files.length === 0) return { added, updated }
 
   // Send the files in batches so a very large folder still fits.
   const batches: (typeof files)[] = [[]]
@@ -143,7 +145,6 @@ async function readIntoTopicTable(folderId: number): Promise<number> {
     size += length
   }
 
-  let changed = 0
   for (const batch of batches) {
     const existing = await getTopicsForFolder(folderId)
     const data = await callGenerate({
@@ -166,8 +167,9 @@ async function readIntoTopicTable(folderId: number): Promise<number> {
             courseContent: row.courseContent,
             explanation: row.explanation,
           })
+          if (!added.includes(match.id) && !updated.includes(match.id)) updated.push(match.id)
         } else {
-          await db.topics.add({
+          const id = await db.topics.add({
             classId: folder.classId,
             folderId,
             name: row.topic.trim(),
@@ -177,22 +179,13 @@ async function readIntoTopicTable(folderId: number): Promise<number> {
             order: ++order,
             createdAt: Date.now(),
           })
+          added.push(id)
         }
-        changed++
       }
       for (const f of batch) await db.files.update(f.id, { inTopicTable: true })
     })
   }
-  return changed
-}
-
-// "Build topic table": reads only the files not read yet.
-export async function buildTopicTable(folderId: number): Promise<string> {
-  return exclusively(`topics:${folderId}`, async () => {
-    if ((await unreadFiles(folderId)).length === 0) return 'Every file is already in the topic table.'
-    const changed = await readIntoTopicTable(folderId)
-    return `Topic table updated: ${plural(changed, 'topic')} added or changed.`
-  })
+  return { added, updated }
 }
 
 // Makes sure the topic table has every file in it, and returns its topics.
@@ -205,20 +198,33 @@ async function topicsReady(folderId: number): Promise<Topic[]> {
 
 // ---------- 2. Flashcards ----------
 
-// Topics with no questions get 5 (generateFlashcards); topics that already
-// have questions get 3 more (addMoreFlashcards). Every row Claude returns
-// becomes a flashcard under its topic. Returns how many were added.
+// "Generate flashcards", when the folder has files not read yet:
+//   1. buildTopicTable reads those files into the topic table, then
+//   2. generateFlashcards makes 5 questions for each new topic, and
+//      addMoreFlashcards makes 3 for each existing topic the files added to.
+// "Add more flashcards", when every file has been read: works from the topic
+//   table only, 3 more questions per topic (5 for a topic with none).
+// Every row Claude returns becomes a flashcard under its topic.
+// Returns how many flashcards were added.
 async function fillQuestions(folderId: number): Promise<number> {
   const { folder, className, folderName } = await folderContext(folderId)
-  const topics = await topicsReady(folderId)
+  const hasNewFiles = (await unreadFiles(folderId)).length > 0
+  const { added, updated } = hasNewFiles ? await readIntoTopicTable(folderId) : { added: [], updated: [] }
+
+  const topics = await getTopicsForFolder(folderId)
+  if (topics.length === 0) throw new GenerateError('Add content first.')
   const cards = await db.flashcards.where('folderId').equals(folderId).toArray()
   const questionsOf = (t: Topic) => cards.filter((c) => c.topicId === t.id).map((c) => c.question)
 
-  const fresh = topics.filter((t) => questionsOf(t).length === 0)
-  const more = topics.filter((t) => questionsOf(t).length > 0)
+  // Which topics to ask about.
+  const wanted = hasNewFiles ? topics.filter((t) => added.includes(t.id) || updated.includes(t.id)) : topics
+  const fresh = wanted.filter((t) => questionsOf(t).length === 0)
+  const more = wanted.filter((t) => questionsOf(t).length > 0)
+  // Also cover any older topic that somehow has no questions yet.
+  if (hasNewFiles) fresh.push(...topics.filter((t) => !wanted.includes(t) && questionsOf(t).length === 0))
   const byName = new Map(topics.map((t) => [key(t.name), t]))
 
-  let added = 0
+  let made = 0
   for (const [action, group] of [
     ['generateFlashcards', fresh],
     ['addMoreFlashcards', more],
@@ -251,10 +257,10 @@ async function fillQuestions(folderId: number): Promise<number> {
         })
         .filter((r) => r.wrongAnswers.length === 3)
       await db.flashcards.bulkAdd(rows)
-      added += rows.length
+      made += rows.length
     }
   }
-  return added
+  return made
 }
 
 // ---------- 3. Lessons ----------
